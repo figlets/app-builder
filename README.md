@@ -118,7 +118,7 @@ The flags are for running the bridge by hand.
 
 | Flag | Env var | Default |
 | --- | --- | --- |
-| `--port N` | `APP_BUILDER_BRIDGE_PORT` | 51735; if taken, the next free port up to 51744 (the port is part of the code) |
+| `--port N` | `APP_BUILDER_BRIDGE_PORT` | 51735; if taken, the next free port up to 51744, then any free port (each Claude Code session runs its own bridge; the port is part of the code) |
 | `--allow-origin URL` | `APP_BUILDER_ORIGINS` (comma-separated) | extra page origins to accept, e.g. a self-hosted copy |
 | `--token SECRET` | `APP_BUILDER_BRIDGE_TOKEN` | random per run |
 

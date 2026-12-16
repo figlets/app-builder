@@ -120,17 +120,20 @@ function listen(p) {
 }
 
 async function startWebSocket() {
-  for (let p = firstPort; p < firstPort + 10; p++) {
+  // Every Claude Code session with the plugin runs its own bridge, so the preferred range can fill up.
+  // The port is part of the pairing code, so after the range any free port (chosen by the OS) works too.
+  for (let p = firstPort; p <= firstPort + 10; p++) {
+    const tryPort = p < firstPort + 10 ? p : 0;
     try {
-      const wss = await listen(p);
-      port = p;
+      const wss = await listen(tryPort);
+      port = wss.address().port;
       wss.on("connection", onConnection);
       return;
     } catch (err) {
       if (err?.code !== "EADDRINUSE") throw err;
     }
   }
-  fail(`Ports ${firstPort}-${firstPort + 9} are all in use`);
+  fail("Couldn't find a free port");
 }
 
 function onConnection(ws, req) {

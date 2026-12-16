@@ -11,7 +11,7 @@
       "name": "app-builder",
       "source": "./plugin",
       "description": "Let Claude Code work on the project open in an App Builder browser tab (https://figlets.github.io/app-builder/)",
-      "version": "0.3.0"
+      "version": "0.3.1"
     }
   ]
 }
