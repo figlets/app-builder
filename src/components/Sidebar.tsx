@@ -39,7 +39,7 @@ export default function Sidebar(props: Props) {
   return (
     <aside className="sidebar">
       <div className="brand">
-        <img src="/favicon.svg" alt="" width={22} height={22} />
+        <img src={`${import.meta.env.BASE_URL}favicon.svg`} alt="" width={22} height={22} />
         <span>App Builder</span>
       </div>
       <button className="btn btn-primary new-project" onClick={props.onNew} disabled={disabled}>

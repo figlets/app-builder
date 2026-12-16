@@ -152,6 +152,12 @@ class Runtime {
       this.devProc = null;
       this.buildProc = null;
     }
+    if (!window.crossOriginIsolated) {
+      throw new Error(
+        "This page isn't cross-origin isolated, so the in-browser sandbox can't start. " +
+          "Reload the page; if this persists, the host must send COOP/COEP headers (see README).",
+      );
+    }
     const wc = await WebContainer.boot({ coep: "require-corp", workdirName: "app", forwardPreviewErrors: true });
     if (gen !== this.gen) {
       wc.teardown();

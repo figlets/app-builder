@@ -5,6 +5,35 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" href="/favicon.svg" />
     <title>App Builder</title>
+    <script>
+      // Static hosts like GitHub Pages can't send the COOP/COEP headers WebContainers
+      // need. If the page isn't cross-origin isolated, install coi-sw.js (which adds
+      // them) and reload once. main.tsx waits while window.__coiPending is set.
+      (function () {
+        var KEY = "app-builder:coi-reloaded";
+        if (window.crossOriginIsolated) {
+          try { sessionStorage.removeItem(KEY); } catch (e) {}
+          return;
+        }
+        if (!window.isSecureContext || !("serviceWorker" in navigator)) return;
+        if (location.pathname.indexOf("/webcontainer/connect/") >= 0) return;
+        var reloaded = false;
+        try { reloaded = !!sessionStorage.getItem(KEY); } catch (e) {}
+        if (reloaded) return; // already tried; don't loop if isolation isn't possible
+        window.__coiPending = true;
+        function reloadOnce() {
+          try { sessionStorage.setItem(KEY, "1"); } catch (e) {}
+          location.reload();
+        }
+        navigator.serviceWorker
+          .register(new URL("coi-sw.js", document.baseURI))
+          .then(function () {
+            if (navigator.serviceWorker.controller) reloadOnce();
+            else navigator.serviceWorker.addEventListener("controllerchange", reloadOnce);
+          })
+          .catch(function () { window.__coiPending = false; });
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -48,6 +48,15 @@ Everything runs inside the browser tab; nothing touches your machine's filesyste
 
 ## Deploying
 
+Pushing to `main` deploys to GitHub Pages via `.github/workflows/deploy-pages.yml`
+(live at https://figlets.github.io/app-builder/). GitHub Pages can't send response headers, so
+`public/coi-sw.js`, a small service worker registered from `index.html`, adds COOP/COEP to the
+site's own responses; on a visitor's first load the page installs it and reloads once.
+On GitHub Pages, "Open in new tab" for previews is not available: WebContainers redirect it to
+`<origin>/webcontainer/connect/…`, which is outside the `/app-builder/` path.
+
+For other hosts:
+
 The page must be cross-origin isolated for WebContainers. Any host must send:
 
 ```
