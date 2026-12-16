@@ -25,6 +25,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npx tsc --noEmit
+      # The Claude Code plugin ships a bundled copy of the bridge; make sure it was rebuilt and committed.
+      - name: Check the plugin bundle is up to date
+        run: |
+          npm ci --prefix bridge
+          npm run plugin --prefix bridge
+          git diff --exit-code -- plugin .claude-plugin || {
+            echo "::error::plugin/ is out of date: run 'cd bridge && npm run plugin' and commit the result"; exit 1; }
       # Served from https://<org>.github.io/<repo>/
       - run: npx vite build --base=/${{ github.event.repository.name }}/
       - uses: actions/configure-pages@v5

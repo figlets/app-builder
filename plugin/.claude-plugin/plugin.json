@@ -1,0 +1,10 @@
+{
+  "name": "app-builder",
+  "description": "Let Claude Code work on the project open in an App Builder browser tab (https://figlets.github.io/app-builder/): read and edit files, run commands in its sandbox, read dev-server logs, publish to figpack.",
+  "version": "0.2.0",
+  "author": {
+    "name": "figlets"
+  },
+  "homepage": "https://github.com/figlets/app-builder",
+  "repository": "https://github.com/figlets/app-builder"
+}

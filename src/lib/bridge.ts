@@ -11,6 +11,7 @@ export interface BridgeState {
   message: string; // shown under the status
   code: string; // the pairing code in use (also remembered across reloads)
   activity: string; // last thing Claude Code did, e.g. "wrote src/App.tsx"
+  mismatch: boolean; // connected, but the bridge and this page speak different protocol versions
 }
 
 export interface BridgeResult {
@@ -21,6 +22,25 @@ export interface BridgeResult {
 export type BridgeHandler = (method: string, params: Record<string, unknown>) => Promise<BridgeResult>;
 
 const STORAGE_KEY = "app-builder:claude-code-bridge";
+// The bridge↔tab message protocol this page speaks (PROTOCOL in bridge/app-builder-bridge.mjs).
+const PROTOCOL = 1;
+export const PLUGIN_UPDATE_COMMAND = "claude plugin update app-builder@figlets";
+
+/** What to tell the user about the bridge's version, from its welcome message. */
+export function bridgeVersionMessage(protocol: unknown, version: unknown): { ok: boolean; message: string } {
+  const p = Number(protocol);
+  const v = typeof version === "string" && version ? ` (bridge ${version})` : "";
+  if (!Number.isFinite(p) || p < PROTOCOL)
+    return {
+      ok: false,
+      message:
+        `Connected, but this Claude Code bridge${v} is older than this page. Update it with ` +
+        `"${PLUGIN_UPDATE_COMMAND}" and restart Claude Code.`,
+    };
+  if (p > PROTOCOL)
+    return { ok: false, message: `Connected, but the Claude Code bridge${v} is newer than this page. Reload the page.` };
+  return { ok: true, message: `Claude Code can now work on the open project.${v}` };
+}
 const CODE_RE = /^\s*(\d{4,5})-([a-z0-9]{6,64})\s*$/i;
 const RETRY_FOR_MS = 2 * 60_000; // keep retrying this long after an unexpected drop
 
@@ -59,7 +79,7 @@ class BridgeClient {
   private retryUntil = 0;
   private wanted = false; // the user wants to be connected
 
-  state: BridgeState = { status: "off", message: "", code: "", activity: "" };
+  state: BridgeState = { status: "off", message: "", code: "", activity: "", mismatch: false };
 
   constructor() {
     try {
@@ -108,7 +128,7 @@ class BridgeClient {
     } catch {
       /* storage unavailable */
     }
-    this.set({ status: "connecting", message: `Connecting to 127.0.0.1:${parsed.port}…`, code: normalized });
+    this.set({ status: "connecting", message: `Connecting to 127.0.0.1:${parsed.port}…`, code: normalized, mismatch: false });
 
     let ws: WebSocket;
     try {
@@ -122,11 +142,19 @@ class BridgeClient {
     let rejected = "";
 
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "hello", secret: parsed.secret, href: location.href, version: 1 }));
+      ws.send(JSON.stringify({ type: "hello", secret: parsed.secret, href: location.href, version: PROTOCOL }));
     };
 
     ws.onmessage = (ev) => {
-      let msg: { type?: string; id?: number; method?: string; params?: Record<string, unknown>; reason?: string };
+      let msg: {
+        type?: string;
+        id?: number;
+        method?: string;
+        params?: Record<string, unknown>;
+        reason?: string;
+        protocol?: unknown;
+        version?: unknown;
+      };
       try {
         msg = JSON.parse(String(ev.data));
       } catch {
@@ -135,7 +163,8 @@ class BridgeClient {
       if (msg.type === "welcome") {
         welcomed = true;
         this.retryUntil = 0;
-        this.set({ status: "connected", message: "Claude Code can now work on the open project." });
+        const check = bridgeVersionMessage(msg.protocol, msg.version);
+        this.set({ status: "connected", message: check.message, mismatch: !check.ok });
       } else if (msg.type === "rejected") {
         rejected = msg.reason ?? "Rejected by the bridge.";
       } else if (msg.type === "request" && welcomed && typeof msg.id === "number") {
@@ -186,7 +215,7 @@ class BridgeClient {
     } catch {
       /* storage unavailable */
     }
-    this.set({ status: "off", message: "", code: "", activity: "" });
+    this.set({ status: "off", message: "", code: "", activity: "", mismatch: false });
   }
 
   private closeSocket() {

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "app-builder": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/bridge/app-builder-bridge.mjs"],
+      "env": {
+        "APP_BUILDER_BRIDGE_TOKEN": "${APP_BUILDER_BRIDGE_TOKEN:-}",
+        "APP_BUILDER_BRIDGE_PORT": "${APP_BUILDER_BRIDGE_PORT:-}",
+        "APP_BUILDER_ORIGINS": "${APP_BUILDER_ORIGINS:-}"
+      }
+    }
+  }
+}

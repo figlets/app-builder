@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { Settings } from "../lib/storage";
 import { formatPrice, startOAuth, suggestedModels, type ModelInfo } from "../lib/openrouter";
-import { bridge } from "../lib/bridge";
+import { bridge, PLUGIN_UPDATE_COMMAND } from "../lib/bridge";
 
-const SETUP_CMD = "claude mcp add app-builder -- node /path/to/app-builder/bridge/app-builder-bridge.mjs";
+const SETUP_CMDS = ["claude plugin marketplace add figlets/app-builder", "claude plugin install app-builder@figlets"];
 
 /** Pair this tab with a Claude Code session running the app-builder MCP server. */
 function ClaudeCodeSection({ sectionRef }: { sectionRef: RefObject<HTMLElement | null> }) {
@@ -17,8 +17,8 @@ function ClaudeCodeSection({ sectionRef }: { sectionRef: RefObject<HTMLElement |
       <h3>Claude Code</h3>
       <p className="hint">
         Let a Claude Code session in your terminal read and change the open project: files, shell commands, dev-server
-        logs and switching projects. Add the bridge to Claude Code once (see the README), then ask Claude for the pairing
-        code and paste it here. The connection goes only to 127.0.0.1 on this computer.
+        logs and switching projects. Install the app-builder plugin in Claude Code once (Setup, below), then ask Claude
+        for the pairing code and paste it here. The connection goes only to 127.0.0.1 on this computer.
       </p>
       <div className="key-row">
         <input
@@ -43,13 +43,19 @@ function ClaudeCodeSection({ sectionRef }: { sectionRef: RefObject<HTMLElement |
       <div className="key-actions">
         <details className="bridge-setup">
           <summary>Setup</summary>
-          <code>{SETUP_CMD}</code>
+          {SETUP_CMDS.map((cmd) => (
+            <code key={cmd}>{cmd}</code>
+          ))}
+          <span>
+            Then start a new Claude Code session. To update later: <code>{PLUGIN_UPDATE_COMMAND}</code> (or turn on
+            auto-update for the figlets marketplace under /plugin → Marketplaces).
+          </span>
           <span>
             Chrome and Firefox ask once to let this site reach your device; allow it. Safari blocks this from the https
             site, so run App Builder locally (<code>npm run dev</code>) to use Claude Code with Safari.
           </span>
         </details>
-        <span className={"key-status bridge-status " + link.status}>
+        <span className={"key-status bridge-status " + (link.mismatch ? "error" : link.status)}>
           {link.status === "off" ? "Not connected" : link.message || link.status}
         </span>
       </div>

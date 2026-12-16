@@ -50,24 +50,33 @@ on its next turn as context, in a user-role note marked "not a request", so it k
 assistant turns, because the in-app agent didn't write them. While the in-app agent is running, these updates wait
 and appear after its turn, so they never land in the middle of it.
 
-It works through a small local MCP server, `bridge/app-builder-bridge.mjs`. Claude Code starts it, and the
-App Builder tab connects to it at `ws://127.0.0.1` after you paste a pairing code.
+It works through a small local MCP server (the "bridge") that ships as a Claude Code plugin. Claude Code starts
+it, and the App Builder tab connects to it at `ws://127.0.0.1` after you paste a pairing code.
 
-**Setup (once).** Needs Node 18+.
+**Install (once).** Needs Node 18+ on your `PATH`. This repository is also a Claude Code plugin marketplace:
 
 ```bash
-git clone https://github.com/figlets/app-builder.git
+claude plugin marketplace add figlets/app-builder
 ```
 
 ```bash
-cd app-builder/bridge && npm install
+claude plugin install app-builder@figlets
 ```
+
+Then start a new Claude Code session (or run `/reload-plugins` in an open one). The plugin is installed for your
+user, so it's available in every project. If you set the bridge up from a clone before, remove that copy so
+there aren't two: `claude mcp remove --scope user app-builder`.
+
+**Update.** The plugin carries the bridge's version, and Claude Code installs a new one when that changes:
 
 ```bash
-claude mcp add --scope user app-builder -- node "$PWD/app-builder-bridge.mjs"
+claude plugin update app-builder@figlets
 ```
 
-(`--scope user` makes it available in every project; leave it out to add it to the current project only.)
+Or let Claude Code do it: in a session, open `/plugin` → **Marketplaces** → **figlets** and turn on auto-update
+(off by default for third-party marketplaces). Updates apply in new sessions, or after `/reload-plugins`. If the
+bridge and the page ever disagree about their protocol version, the tab says so in the sidebar and in
+Settings → Claude Code, and the bridge's `status` tool tells Claude which side to update.
 
 **Connect.**
 
@@ -78,8 +87,8 @@ claude mcp add --scope user app-builder -- node "$PWD/app-builder-bridge.mjs"
 3. A "Claude Code connected" badge appears in the sidebar, with the last thing Claude did.
 
 The tab remembers the code and reconnects after a reload, or after a short drop, for as long as that Claude
-Code session runs. A new session prints a new code. To keep one code across sessions, set a fixed secret:
-`claude mcp add --env APP_BUILDER_BRIDGE_TOKEN=<6-64 letters or digits> app-builder -- node …`.
+Code session runs. A new session prints a new code. To keep one code across sessions, set a fixed secret in
+the environment Claude Code starts from: `APP_BUILDER_BRIDGE_TOKEN=<6-64 letters or digits>`.
 
 **Browsers.** Chrome and Firefox allow `https://figlets.github.io` to open `ws://127.0.0.1` because loopback
 addresses are exempt from mixed-content blocking, behind a one-time local-network permission prompt. Safari
@@ -96,7 +105,8 @@ http://localhost:5317.
   Claude Code's machine; the tab only answers requests.
 - One tab is connected at a time. A newer tab replaces the older one.
 
-**Options** (flags after the script path, or environment variables via `claude mcp add -e`):
+**Options.** Set the environment variables where Claude Code is started; the plugin passes them to the bridge.
+The flags are for running the bridge by hand.
 
 | Flag | Env var | Default |
 | --- | --- | --- |
@@ -106,6 +116,20 @@ http://localhost:5317.
 
 To try the bridge without Claude Code, run `node bridge/test-client.mjs status list_files`. It starts the bridge
 with the code `51735-devtest123`, waits for a tab to pair, and calls the tools listed.
+
+**Changing the bridge.** Edit `bridge/app-builder-bridge.mjs`, bump `version` in `bridge/package.json`, then
+build the plugin and commit what it writes:
+
+```bash
+cd bridge && npm install && npm run plugin
+```
+
+That bundles the bridge and its dependencies into one file, `plugin/bridge/app-builder-bridge.mjs` (a plugin
+install copies files but doesn't run `npm install`), and stamps the version into `plugin/.claude-plugin/plugin.json`
+and `.claude-plugin/marketplace.json`. Users only get a change once the version changes. CI rebuilds the plugin
+and fails if the committed copy is out of date. If a change breaks the messages between the bridge and the tab,
+also bump `PROTOCOL` in both `bridge/app-builder-bridge.mjs` and `src/lib/bridge.ts`. To try the plugin before
+pushing: `claude --plugin-dir plugin`.
 
 ## How it works
 
@@ -119,6 +143,7 @@ with the code `51735-devtest123`, waits for a tab to pair, and calls the tools l
 | figpack publish (create figure, signed-URL uploads, manifest, finalize) | `src/lib/figpack.ts` |
 | Claude Code connection: pairing, WebSocket client, request handling | `src/lib/bridge.ts`, `src/App.tsx` |
 | Claude Code MCP server (stdio) + local WebSocket bridge | `bridge/app-builder-bridge.mjs` |
+| Claude Code plugin (bundled bridge) and marketplace | `plugin/`, `.claude-plugin/marketplace.json`, `bridge/build-plugin.mjs` |
 
 The agent's tools are `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`,
 `run_command` (shell inside the sandbox, e.g. `npm install x`, `npm run build`) and

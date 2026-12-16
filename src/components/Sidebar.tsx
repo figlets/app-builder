@@ -127,10 +127,14 @@ export default function Sidebar(props: Props) {
         ))}
       </nav>
       {link.status !== "off" && (
-        <button className={"bridge-chip " + link.status} onClick={props.onClaudeCode} title={link.message}>
+        <button
+          className={"bridge-chip " + (link.mismatch ? "error" : link.status)}
+          onClick={props.onClaudeCode}
+          title={link.message}
+        >
           <span className="dot" />
           <span className="bridge-chip-text">
-            {BRIDGE_LABEL[link.status]}
+            {link.status === "connected" && link.mismatch ? "Claude Code: version mismatch" : BRIDGE_LABEL[link.status]}
             {link.status === "connected" && link.activity && <small>{link.activity}</small>}
           </span>
         </button>

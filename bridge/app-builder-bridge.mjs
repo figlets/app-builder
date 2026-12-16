@@ -14,12 +14,18 @@
 //   --allow-origin <url>  APP_BUILDER_ORIGINS        extra allowed page origins (comma-separated in the env var)
 //   --token <secret>      APP_BUILDER_BRIDGE_TOKEN   fixed pairing secret, so the code survives restarts
 import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { WebSocketServer } from "ws";
 import { z } from "zod";
 
-const VERSION = "0.1.0";
+// The bundled copy in plugin/ gets the version baked in (build-plugin.mjs); run from source, read package.json.
+const VERSION =
+  typeof __BRIDGE_VERSION__ === "string"
+    ? __BRIDGE_VERSION__
+    : JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")).version;
+// Bump when the messages between the bridge and the tab change incompatibly (src/lib/bridge.ts checks it).
 const PROTOCOL = 1;
 const DEFAULT_ORIGINS = [
   "https://figlets.github.io", // GitHub Pages deployment
@@ -46,7 +52,8 @@ function parseArgs(argv) {
     else if (a === "--help" || a === "-h") {
       process.stderr.write(
         "Usage: app-builder-bridge [--port N] [--allow-origin URL]... [--token SECRET]\n" +
-          "Started by Claude Code as an MCP server: claude mcp add app-builder -- node /path/to/app-builder-bridge.mjs\n",
+          "Started by Claude Code as an MCP server, normally from the app-builder plugin:\n" +
+          "  claude plugin marketplace add figlets/app-builder && claude plugin install app-builder@figlets\n",
       );
       process.exit(0);
     } else fail(`Unknown option: ${a}`);
@@ -271,7 +278,16 @@ server.registerTool(
     if (!page) return { content: [{ type: "text", text: notConnectedText() }] };
     try {
       const res = await callPage("status", {}, 15_000);
-      return { content: [{ type: "text", text: `Connected to ${page.info.href || page.info.origin}\n${res.text}` }] };
+      const tabProtocol = Number(page.info.version);
+      const mismatch =
+        tabProtocol === PROTOCOL
+          ? ""
+          : tabProtocol > PROTOCOL
+            ? "\nThis bridge is older than the App Builder page. Ask the user to run " +
+              "`claude plugin update app-builder@figlets` and restart Claude Code."
+            : "\nThe App Builder page is older than this bridge. Ask the user to reload the page.";
+      const text = `Connected to ${page.info.href || page.info.origin} (bridge ${VERSION})\n${res.text}${mismatch}`;
+      return { content: [{ type: "text", text }] };
     } catch (err) {
       return { content: [{ type: "text", text: `Error: ${err?.message ?? err}` }], isError: true };
     }
