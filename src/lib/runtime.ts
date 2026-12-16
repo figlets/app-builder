@@ -3,6 +3,7 @@
 // that the agent's tools call.
 import { WebContainer, type FileSystemTree, type WebContainerProcess } from "@webcontainer/api";
 import type { FileMap } from "./template";
+import { PREVIEW_PROBE_SCRIPT } from "./preview";
 
 export type RuntimeStatus = "idle" | "booting" | "installing" | "starting" | "ready" | "error";
 
@@ -164,6 +165,8 @@ class Runtime {
       return;
     }
     this.wc = wc;
+    // Lets the agents see and use the running app (snapshot, screenshot, interactions).
+    await wc.setPreviewScript(PREVIEW_PROBE_SCRIPT).catch((e) => this.log(`[probe not installed: ${e?.message ?? e}]\n`));
     wc.on("server-ready", (port, url) => {
       if (gen !== this.gen) return;
       if (port === BUILD_PORT) this.set({ buildUrl: url });

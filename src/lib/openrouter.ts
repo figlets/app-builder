@@ -7,6 +7,7 @@ export interface ModelInfo {
   contextLength: number;
   promptPrice: number; // USD per 1M input tokens
   completionPrice: number; // USD per 1M output tokens
+  vision: boolean; // accepts image input (screenshots of the preview)
 }
 
 interface RawModel {
@@ -16,6 +17,7 @@ interface RawModel {
   context_length?: number;
   pricing?: { prompt?: string; completion?: string };
   supported_parameters?: string[];
+  architecture?: { input_modalities?: string[]; modality?: string };
 }
 
 /** Models that support tool calling (the agent needs it), from the public catalog. */
@@ -32,6 +34,9 @@ export async function fetchModels(): Promise<ModelInfo[]> {
       contextLength: m.context_length ?? 0,
       promptPrice: Number(m.pricing?.prompt ?? 0) * 1e6,
       completionPrice: Number(m.pricing?.completion ?? 0) * 1e6,
+      vision: m.architecture?.input_modalities
+        ? m.architecture.input_modalities.includes("image")
+        : /image/.test(m.architecture?.modality?.split("->")[0] ?? ""),
     }))
     .filter((m) => m.promptPrice >= 0 && m.completionPrice >= 0);
 }

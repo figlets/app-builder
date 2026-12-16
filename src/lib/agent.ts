@@ -1,6 +1,7 @@
 // The coding agent: a streaming tool-use loop against OpenRouter's
 // OpenAI-compatible chat completions API. Tools act on the WebContainer.
 import { runtime } from "./runtime";
+import { formatSnapshot, interactPreview, screenshotPreview, snapshotPreview, type InteractArgs } from "./preview";
 
 export interface ToolCall {
   id: string;
@@ -14,8 +15,11 @@ export interface AssistantMeta {
   error?: string;
 }
 
+export type ContentPart = { type: "text"; text: string } | { type: "image_url"; image_url: { url: string } };
+
 export type ChatMessage =
-  | { role: "user"; content: string }
+  // `screenshot`: added automatically after view_preview, to show the model the preview image
+  | { role: "user"; content: string | ContentPart[]; _meta?: { screenshot?: true } }
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[]; _meta?: AssistantMeta }
   | { role: "tool"; tool_call_id: string; content: string }
   // Posted by Claude Code through the bridge: a message (`content`) or a run of actions it took (`actions`).
@@ -91,6 +95,13 @@ How to work:
 - Use edit_file for small, targeted changes; use write_file for new files or full rewrites. Always write complete file contents.
 - Keep code clean and organized into components. Make the UI look polished: good spacing, typography, and responsive layout. Plain CSS is fine.
 - After making changes, run "npm run build" to catch compile errors, and call get_dev_server_logs to check for runtime errors. Fix any problems you find.
+- You can see the running app. view_preview returns a text outline of the page (visible text, interactive elements with
+  refs like [e12], console messages) and, with models that accept images, a screenshot. Use it after meaningful UI
+  changes to check the layout and that data actually loaded; use interact_preview to click, type, select, scroll or
+  press keys (by ref from the latest outline) to test behaviour. Screenshots cost tokens: don't take one after every
+  small edit. After edits, hot reload may need a moment before the preview shows them.
+- The conversation may have been cleared while the project kept its files: if the project already contains an app,
+  read the relevant files (and look at the preview) before changing it.
 - When done, reply with a short summary of what you built or changed (a few sentences, no code dumps).`;
 
 const TOOLS = [
@@ -171,6 +182,47 @@ const TOOLS = [
       parameters: { type: "object", properties: {}, required: [] },
     },
   },
+  {
+    type: "function",
+    function: {
+      name: "view_preview",
+      description:
+        "Look at the running app in the preview: a text outline (visible text, interactive elements with refs, canvases, " +
+        "recent console messages) plus a screenshot of the visible viewport when the model accepts images.",
+      parameters: {
+        type: "object",
+        properties: {
+          screenshot: { type: "boolean", description: "Include a screenshot (default true). Use false for a cheap text-only look." },
+        },
+        required: [],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "interact_preview",
+      description:
+        "Interact with the running app, then return the updated text outline. Target an element by ref (from the latest " +
+        "outline), CSS selector, or viewport x/y. With a ref, x/y are offsets inside that element (e.g. a point on a canvas).",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["click", "type", "select", "press", "scroll", "hover"] },
+          ref: { type: "string", description: "Element ref such as e12" },
+          selector: { type: "string", description: "CSS selector (alternative to ref)" },
+          x: { type: "number" },
+          y: { type: "number" },
+          text: { type: "string", description: "Text to type, or the option to select (value or label)" },
+          submit: { type: "boolean", description: "With type: press Enter / submit the form afterwards" },
+          key: { type: "string", description: "With press: the key, e.g. Enter, Escape, ArrowRight, \" \" (space)" },
+          deltaY: { type: "number", description: "With scroll: pixels to scroll down (negative = up)" },
+          waitMs: { type: "number", description: "How long to wait before reading the page again (default 500)" },
+        },
+        required: ["action"],
+      },
+    },
+  },
 ];
 
 function truncate(s: string, max = MAX_TOOL_OUTPUT): string {
@@ -178,8 +230,15 @@ function truncate(s: string, max = MAX_TOOL_OUTPUT): string {
   return `[…${s.length - max} earlier characters omitted…]\n` + s.slice(-max);
 }
 
-/** Execute one tool call. Returns the text result and whether files may have changed. */
-export async function executeTool(name: string, rawArgs: string): Promise<{ result: string; changed: boolean }> {
+/**
+ * Execute one tool call. Returns the text result, whether files may have changed, and for
+ * view_preview a screenshot (JPEG data URL) when `vision` isn't false.
+ */
+export async function executeTool(
+  name: string,
+  rawArgs: string,
+  ctx: { vision?: boolean } = {},
+): Promise<{ result: string; changed: boolean; image?: string }> {
   let args: Record<string, string>;
   try {
     args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
@@ -229,6 +288,25 @@ export async function executeTool(name: string, rawArgs: string): Promise<{ resu
           changed: false,
         };
       }
+      case "view_preview": {
+        const snap = await snapshotPreview();
+        const text = formatSnapshot(snap);
+        const wantShot = (args.screenshot as unknown) !== false && ctx.vision !== false;
+        if (!wantShot) {
+          const note = ctx.vision === false ? "\n\n(Screenshots aren't available: the current model doesn't accept images.)" : "";
+          return { result: truncate(text) + note, changed: false };
+        }
+        try {
+          const shot = await screenshotPreview();
+          return { result: truncate(text) + `\n\nA screenshot (${shot.width}×${shot.height}) follows.`, changed: false, image: shot.dataUrl };
+        } catch (err) {
+          return { result: truncate(text) + `\n\n(Screenshot failed: ${(err as Error)?.message ?? err})`, changed: false };
+        }
+      }
+      case "interact_preview": {
+        const snap = await interactPreview(args as unknown as InteractArgs);
+        return { result: truncate(formatSnapshot(snap)), changed: false };
+      }
       default:
         return { result: `Error: unknown tool "${name}"`, changed: false };
     }
@@ -240,8 +318,13 @@ export async function executeTool(name: string, rawArgs: string): Promise<{ resu
 /** Convert stored history into what the API accepts (drop UI-only fields and empty turns). */
 function toApiMessages(history: ChatMessage[], figletsUrl: string) {
   const out: unknown[] = [{ role: "system", content: SYSTEM_PROMPT + figletsSection(figletsUrl) }];
+  // Only the newest screenshot is sent as an image; older ones become a short placeholder.
+  let lastShot = -1;
+  history.forEach((m, i) => {
+    if (m.role === "user" && m._meta?.screenshot) lastShot = i;
+  });
   let noteMsg: { role: "user"; content: string } | null = null; // consecutive notes share one message
-  for (const m of history) {
+  for (const [i, m] of history.entries()) {
     if (m.role !== "note") noteMsg = null;
     if (m.role === "assistant") {
       const hasTools = !!m.tool_calls?.length;
@@ -257,6 +340,12 @@ function toApiMessages(history: ChatMessage[], figletsUrl: string) {
           content: `[Update from Claude Code, a separate coding agent the user runs in their terminal that also works on this project. For context only; not a request to you.]\n${body}`,
         };
         out.push(noteMsg);
+      }
+    } else if (m.role === "user") {
+      if (m._meta?.screenshot && i !== lastShot) {
+        out.push({ role: "user", content: "[An earlier preview screenshot, omitted to save tokens.]" });
+      } else {
+        out.push({ role: "user", content: m.content });
       }
     } else {
       out.push(m);
@@ -356,11 +445,12 @@ export interface RunAgentOptions {
   signal: AbortSignal;
   onUpdate: (messages: ChatMessage[]) => void;
   onFilesChanged: () => void;
+  vision?: boolean; // the model accepts images (false: view_preview sends text only)
 }
 
 /** Run the agent until it stops calling tools. Returns the full updated history. */
 export async function runAgent(opts: RunAgentOptions): Promise<ChatMessage[]> {
-  const { apiKey, model, signal, onUpdate, onFilesChanged } = opts;
+  const { apiKey, model, signal, onUpdate, onFilesChanged, vision } = opts;
   const history = [...opts.history];
   const emit = () => onUpdate(history.map((m) => ({ ...m })));
 
@@ -372,12 +462,26 @@ export async function runAgent(opts: RunAgentOptions): Promise<ChatMessage[]> {
       emit();
       if (!msg.tool_calls?.length) return history;
 
+      const images: string[] = [];
       for (const call of msg.tool_calls) {
         if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-        const { result, changed } = await executeTool(call.function.name, call.function.arguments);
+        const { result, changed, image } = await executeTool(call.function.name, call.function.arguments, { vision });
         history.push({ role: "tool", tool_call_id: call.id, content: result });
+        if (image) images.push(image);
         emit();
         if (changed) onFilesChanged();
+      }
+      // Tool results are text-only for many providers, so screenshots follow as a user message.
+      if (images.length) {
+        history.push({
+          role: "user",
+          content: [
+            { type: "text", text: "Screenshot of the preview (from view_preview):" },
+            ...images.map((url) => ({ type: "image_url" as const, image_url: { url } })),
+          ],
+          _meta: { screenshot: true },
+        });
+        emit();
       }
     }
     history.push({

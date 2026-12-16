@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import type { ChatMessage, ToolCall } from "../lib/agent";
+import type { ChatMessage, ContentPart, ToolCall } from "../lib/agent";
 import type { Project } from "../lib/storage";
 import { formatPrice, type ModelInfo } from "../lib/openrouter";
 
@@ -13,6 +13,7 @@ interface Props {
   onSend: (text: string) => void;
   onStop: () => void;
   onOpenSettings: () => void;
+  onClear: () => void;
 }
 
 const SUGGESTIONS = [
@@ -59,6 +60,15 @@ export default function Chat(props: Props) {
         <div className="chat-title" title={project?.name}>
           {project?.name ?? "…"}
         </div>
+        <button
+          className="icon-btn clear-chat"
+          onClick={props.onClear}
+          disabled={running || !messages.length}
+          title="Clear chat (keeps the app and its files)"
+          aria-label="Clear chat"
+        >
+          Clear
+        </button>
         <button className="model-chip" onClick={props.onOpenSettings} title="Change model">
           <span className="model-name">{model?.name ?? (modelId || "Choose model")}</span>
           {model && (
@@ -128,7 +138,10 @@ export default function Chat(props: Props) {
 
 function MessageView({ message, results, live }: { message: ChatMessage; results: Map<string, string>; live: boolean }) {
   if (message.role === "tool") return null;
-  if (message.role === "user") return <div className="msg user">{message.content}</div>;
+  if (message.role === "user") {
+    if (typeof message.content !== "string") return <ScreenshotMessage parts={message.content} />;
+    return <div className="msg user">{message.content}</div>;
+  }
   if (message.role === "note") return <ClaudeCodeNote content={message.content} actions={message.actions ?? []} />;
   const { content, tool_calls, _meta } = message;
   return (
@@ -188,14 +201,41 @@ const TOOL_LABELS: Record<string, string> = {
   delete_file: "Deleted",
   run_command: "Ran",
   get_dev_server_logs: "Checked dev server logs",
+  view_preview: "Looked at the preview",
+  interact_preview: "Used the preview:",
 };
+
+/** A screenshot the agent took of the preview (added automatically after view_preview). */
+function ScreenshotMessage({ parts }: { parts: ContentPart[] }) {
+  const [big, setBig] = useState(false);
+  const images = parts.filter((p): p is Extract<ContentPart, { type: "image_url" }> => p.type === "image_url");
+  if (!images.length) return null;
+  return (
+    <div className="msg screenshot">
+      <div className="screenshot-label">Preview screenshot</div>
+      {images.map((p, i) => (
+        <img
+          key={i}
+          src={p.image_url.url}
+          alt="Screenshot of the preview the agent looked at"
+          className={big ? "big" : ""}
+          onClick={() => setBig(!big)}
+          title={big ? "Click to shrink" : "Click to enlarge"}
+        />
+      ))}
+    </div>
+  );
+}
 
 function ToolRow({ call, result, live }: { call: ToolCall; result?: string; live: boolean }) {
   const [open, setOpen] = useState(false);
   let detail = "";
   try {
     const args = JSON.parse(call.function.arguments || "{}");
-    detail = args.path ?? args.command ?? "";
+    detail =
+      args.path ??
+      args.command ??
+      (call.function.name === "interact_preview" ? [args.action, args.ref ?? args.selector, args.text].filter(Boolean).join(" ") : "");
   } catch {
     /* still streaming */
   }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { zipSync, strToU8 } from "fflate";
 import { runtime, type RuntimeState } from "../lib/runtime";
+import { setPreviewFrame } from "../lib/preview";
 import type { FileMap } from "../lib/template";
 import { expiryLabel, manageUrl, type FigpackPublish } from "../lib/figpack";
 
@@ -194,9 +195,9 @@ export default function PreviewPanel(props: Props) {
             ✕ Exit full page
           </button>
         )}
-        <div className="pane" hidden={tab !== "preview"}>
+        <div className="pane preview-pane" hidden={tab !== "preview"}>
           {frameUrl ? (
-            <iframe key={`${reloadKey}-${rt.previewNonce}`} src={frameUrl!} title="App preview" allow="cross-origin-isolated; clipboard-write" />
+            <iframe ref={setPreviewFrame} key={`${reloadKey}-${rt.previewNonce}`} src={frameUrl!} title="App preview" allow="cross-origin-isolated; clipboard-write" />
           ) : (
             <div className="preview-placeholder">
               {rt.status === "error" ? (

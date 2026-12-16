@@ -259,6 +259,11 @@ export default function SettingsModal({ settings, focus, models, modelsError, on
                     <span className="model-row-name">
                       {m.name}
                       {family && <span className="tag">{family}</span>}
+                      {m.vision && (
+                        <span className="tag" title="Accepts images: the agent can see screenshots of the preview">
+                          images
+                        </span>
+                      )}
                     </span>
                     <code className="model-row-id">{m.id}</code>
                   </span>

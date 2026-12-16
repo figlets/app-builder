@@ -302,6 +302,7 @@ export default function App() {
           }
         },
         onFilesChanged: scheduleSnapshot,
+        vision: models?.find((m) => m.id === settings.model)?.vision,
       });
       await persist({ messages: final });
       await runtime.syncDependencies().catch(() => {});
@@ -316,6 +317,14 @@ export default function App() {
   };
 
   const stop = () => abortRef.current?.abort();
+
+  /** Start a fresh conversation; the project's files, preview and publishes stay as they are. */
+  const clearChat = async () => {
+    const cur = projectRef.current;
+    if (!cur || running || !cur.messages.length) return;
+    if (!confirm("Clear this chat? The app and its files stay as they are; only the conversation is removed.")) return;
+    await persist({ messages: [] });
+  };
 
   /** Returns the new publish, or an error message. */
   const publish = async (): Promise<FigpackPublish | string> => {
@@ -506,6 +515,7 @@ export default function App() {
       />
       <Chat
         project={project}
+        onClear={clearChat}
         running={running}
         canSend={sandboxUp}
         hasKey={!!settings.apiKey}
