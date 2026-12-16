@@ -242,6 +242,8 @@ const server = new McpServer(
       "run_command runs in a limited shell (jsh: npm, npx, node, ls, cat, mkdir, rm); commands must terminate. " +
       "Paths are relative to the project root. After changes, run `npm run build` and check get_dev_server_logs. " +
       "Apps are published as static files under an arbitrary sub-path, so use relative URLs and hash routing. " +
+      "You can see and use the running app: view_preview (outline + screenshot) and interact_preview (click, type, " +
+      "by ref from the latest outline). Use them after meaningful UI changes, not after every edit. " +
       "The user may be watching the tab: use post_message for brief progress updates at meaningful steps " +
       "(what you are about to do, a milestone, a question or blocker, a summary when done). Your file changes and " +
       "commands already appear in the tab's chat automatically, so don't narrate each one. " +
@@ -255,7 +257,13 @@ function tool(name, description, inputSchema, { method, timeoutMs, annotations }
     try {
       const params = method ? input : { name, args: input };
       const res = await callPage(method ?? "tool", params, timeoutMs);
-      return { content: [{ type: "text", text: String(res.text ?? "") }], isError: !!res.isError };
+      let text = String(res.text ?? "");
+      if (res.isError && /unknown (tool|request)/i.test(text))
+        text += "\nThe App Builder page is probably older than this bridge. Ask the user to reload the page.";
+      const images = (Array.isArray(res.images) ? res.images : [])
+        .filter((im) => typeof im?.data === "string" && /^image\/[\w.+-]+$/.test(String(im?.mimeType)))
+        .map((im) => ({ type: "image", data: im.data, mimeType: im.mimeType }));
+      return { content: [{ type: "text", text }, ...images], isError: !!res.isError };
     } catch (err) {
       const text = err instanceof NotConnected ? notConnectedText() : `Error: ${err?.message ?? err}`;
       return { content: [{ type: "text", text }], isError: true };
@@ -348,6 +356,38 @@ tool(
   "Recent output of the running Vite dev server, plus uncaught errors and console errors forwarded from the preview.",
   {},
   { annotations: readOnly },
+);
+
+tool(
+  "view_preview",
+  "Look at the running app in the tab's preview: a text outline (visible text, interactive elements with refs like " +
+    "[e12], canvases, recent console messages) plus a screenshot of the visible viewport. Use it after meaningful UI " +
+    "changes to check the layout and that data actually loaded. Screenshots cost tokens: don't take one after every " +
+    "small edit, and pass screenshot: false for a cheap text-only look. After edits, hot reload may need a moment.",
+  { screenshot: z.boolean().optional().describe("Include a screenshot (default true)") },
+  { annotations: readOnly, timeoutMs: 60_000 },
+);
+
+tool(
+  "interact_preview",
+  "Interact with the running app in the tab's preview (click, type, select, press a key, scroll, hover), then return " +
+    "the updated text outline. Target an element by ref from the latest outline (view_preview or a previous " +
+    "interact_preview), a CSS selector, or viewport x/y. With a ref, x/y are offsets inside that element (e.g. a point " +
+    "on a canvas). Refs change when the page re-renders, so use the newest outline.",
+  {
+    action: z.enum(["click", "type", "select", "press", "scroll", "hover"]),
+    ref: z.string().optional().describe("Element ref such as e12"),
+    selector: z.string().optional().describe("CSS selector (alternative to ref)"),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    text: z.string().optional().describe("Text to type, or the option to select (value or label)"),
+    submit: z.boolean().optional().describe("With type: press Enter / submit the form afterwards"),
+    key: z.string().optional().describe('With press: the key, e.g. Enter, Escape, ArrowRight, " " (space)'),
+    deltaX: z.number().optional().describe("With scroll: pixels to scroll right"),
+    deltaY: z.number().optional().describe("With scroll: pixels to scroll down (negative = up)"),
+    waitMs: z.number().optional().describe("How long to wait before reading the page again (default 500)"),
+  },
+  { timeoutMs: 60_000 },
 );
 
 tool(

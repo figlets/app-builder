@@ -58,6 +58,8 @@ let frame: HTMLIFrameElement | null = null;
 export function setPreviewFrame(el: HTMLIFrameElement | null) {
   frame = el;
 }
+/** True once the preview iframe is mounted and pointed at the dev server. */
+export const previewFrameReady = () => !!frame?.src && !!frame.contentWindow;
 
 let seq = 0;
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
@@ -101,7 +103,13 @@ export function probe<T>(cmd: string, args: Record<string, unknown> = {}, timeou
 }
 
 export const snapshotPreview = () => probe<Snapshot>("snapshot");
-export const screenshotPreview = (maxWidth = 1024) => probe<Screenshot>("screenshot", { maxWidth }, 30_000);
+export const screenshotPreview = async (maxWidth = 1024): Promise<Screenshot> => {
+  const shot = await probe<Screenshot>("screenshot", { maxWidth }, 30_000);
+  // Right after a reload (or while the tab is hidden) the viewport can be 0 px tall: the image is empty.
+  if (!shot.width || !shot.height || !/^data:image\/[\w.+-]+;base64,./.test(shot.dataUrl))
+    throw new Error("the preview has no visible area right now (it may still be loading); try again in a moment");
+  return shot;
+};
 export const interactPreview = (args: InteractArgs) => probe<Snapshot>("interact", args as unknown as Record<string, unknown>, 20_000);
 
 // ---- text form for models ----

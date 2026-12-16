@@ -17,6 +17,8 @@ export interface BridgeState {
 export interface BridgeResult {
   text: string;
   isError?: boolean;
+  // Optional images (e.g. a preview screenshot). Bridges older than 0.3.0 ignore this field.
+  images?: { data: string; mimeType: string }[]; // base64, no data: prefix
 }
 
 export type BridgeHandler = (method: string, params: Record<string, unknown>) => Promise<BridgeResult>;

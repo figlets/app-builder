@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { executeTool, runAgent, type ChatMessage } from "./lib/agent";
 import { runtime, type RuntimeStatus } from "./lib/runtime";
 import { bridge, type BridgeHandler } from "./lib/bridge";
+import { previewFrameReady, probe, type Snapshot } from "./lib/preview";
 import {
   deleteProject,
   getProject,
@@ -29,6 +30,28 @@ async function waitForSandbox(until: RuntimeStatus[], timeoutMs: number): Promis
   for (;;) {
     const s = runtime.getState().status;
     if (until.includes(s) || Date.now() > end) return s;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/** Wait (up to timeoutMs) until the probe inside the preview page answers and the page has been laid out. */
+async function waitForPreviewProbe(timeoutMs: number) {
+  const end = Date.now() + timeoutMs;
+  let laidOutAt = 0;
+  while (Date.now() < end) {
+    if (previewFrameReady()) {
+      try {
+        const snap = await probe<Snapshot>("snapshot", {}, 1500);
+        if (snap.viewport.w > 0 && snap.viewport.h > 0) {
+          laidOutAt ||= Date.now();
+          // Give the app a moment to render something (a blank app still returns after 3 s).
+          const empty = !snap.text.trim() && !snap.interactive.length && !snap.canvases.length;
+          if (!empty || Date.now() - laidOutAt > 3000) return;
+        }
+      } catch {
+        /* page still loading: the request was lost */
+      }
+    }
     await new Promise((r) => setTimeout(r, 250));
   }
 }
@@ -421,7 +444,11 @@ export default function App() {
         if (s === "idle" || s === "booting") return { text: "The sandbox is still starting. Try again shortly.", isError: true };
         const name = String(params.name ?? "");
         const args = (params.args ?? {}) as Record<string, unknown>;
-        const { result, changed } = await executeTool(name, JSON.stringify(args));
+        if (name === "view_preview" || name === "interact_preview") {
+          // The preview exists only once the dev server is up (e.g. right after a reload or project switch).
+          if ((await waitForSandbox(["ready", "error"], 120_000)) === "ready") await waitForPreviewProbe(20_000);
+        }
+        const { result, changed, image } = await executeTool(name, JSON.stringify(args));
         const failed = /^(Error|Refused)\b/.test(result);
         const action = failed ? null : describeAction(name, args, result);
         if (action) addNote({ actions: [action] });
@@ -433,7 +460,13 @@ export default function App() {
             depsTimer.current = setTimeout(() => runtime.syncDependencies().catch(() => {}), 1500);
           }
         }
-        return { text: (busy && changed ? `Note: ${busy}\n` : "") + result, isError: failed };
+        // view_preview's screenshot comes back as a data URL; the bridge sends it to Claude Code as an image.
+        const shot = image && /^data:([\w/+.-]+);base64,(.+)$/s.exec(image);
+        return {
+          text: (busy && changed ? `Note: ${busy}\n` : "") + result,
+          isError: failed,
+          ...(shot ? { images: [{ mimeType: shot[1], data: shot[2] }] } : {}),
+        };
       }
       case "post_message": {
         const text = String(params.text ?? "").trim().slice(0, 8000);

@@ -10,6 +10,8 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { fileURLToPath } from "node:url";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const argv = process.argv.slice(2);
 let token = "devtest123";
@@ -35,7 +37,19 @@ const transport = new StdioClientTransport({
 const client = new Client({ name: "bridge-test", version: "0.0.0" });
 await client.connect(transport);
 
-const text = (res) => res.content.map((c) => c.text).join("\n");
+// Images are summarized; set SAVE_IMAGES=<dir> to write them out for a look.
+let imageCount = 0;
+const text = (res) =>
+  res.content
+    .map((c) => {
+      if (c.type !== "image") return c.text;
+      const file = process.env.SAVE_IMAGES
+        ? join(process.env.SAVE_IMAGES, `image-${++imageCount}.${c.mimeType.split("/")[1]}`)
+        : "";
+      if (file) writeFileSync(file, Buffer.from(c.data, "base64"));
+      return `[image ${c.mimeType}, ${Math.round((c.data.length * 3) / 4 / 1024)} KB${file ? ` → ${file}` : ""}]`;
+    })
+    .join("\n");
 
 const { tools } = await client.listTools();
 console.log(`tools: ${tools.map((t) => t.name).join(", ")}`);

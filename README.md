@@ -43,6 +43,14 @@ agent's chat, list, create and switch projects, reload the preview, and publish 
 confirm first). Changes show up live in the tab: the preview hot-reloads, the Code tab updates, the project is
 saved, and editing `package.json` reinstalls dependencies.
 
+Claude Code can also see and use the running app, like the built-in agent. `view_preview` returns a text outline
+of the page and a screenshot as an image. The outline lists visible text, interactive elements with refs like
+`[e12]`, canvases and recent console messages. `interact_preview` clicks, types, selects, presses keys, scrolls or
+hovers. It targets an element by ref, CSS selector or x/y; with a ref, x/y are offsets inside it, for example a
+point on a canvas. It then returns the updated outline. These tools wait for the dev server and the preview page
+to be ready first. They need bridge 0.3.0 or later (`claude plugin update app-builder@figlets`) and a reloaded
+App Builder page.
+
 The chat in the tab shows what Claude Code is doing. Its file changes and commands appear as one compact
 "Claude Code" row that you can expand, and Claude can post short progress messages with the `post_message` tool.
 Both are marked as coming from Claude Code and are saved with the project's chat. App Builder's own agent sees them
