@@ -128,6 +128,7 @@ export default function Chat(props: Props) {
 function MessageView({ message, results, live }: { message: ChatMessage; results: Map<string, string>; live: boolean }) {
   if (message.role === "tool") return null;
   if (message.role === "user") return <div className="msg user">{message.content}</div>;
+  if (message.role === "note") return <ClaudeCodeNote content={message.content} actions={message.actions ?? []} />;
   const { content, tool_calls, _meta } = message;
   return (
     <div className="msg assistant">
@@ -135,6 +136,45 @@ function MessageView({ message, results, live }: { message: ChatMessage; results
       {tool_calls?.map((c) => <ToolRow key={c.id} call={c} result={results.get(c.id)} live={live} />)}
       {live && !content && !tool_calls?.length && <div className="thinking">Thinking…</div>}
       {_meta?.error && <div className="msg-error">{_meta.error}</div>}
+    </div>
+  );
+}
+
+/** A message Claude Code posted through the bridge, or a collapsed row of the changes it made. */
+function ClaudeCodeNote({ content, actions }: { content: string; actions: string[] }) {
+  const [open, setOpen] = useState(false);
+  if (content) {
+    return (
+      <div className="msg note">
+        <div className="note-from">
+          <span className="note-mark" aria-hidden="true">
+            ›_
+          </span>
+          Claude Code
+        </div>
+        <div className="msg-text">{renderMarkdown(content)}</div>
+      </div>
+    );
+  }
+  const last = actions[actions.length - 1] ?? "";
+  return (
+    <div className="tool note-activity">
+      <button className="tool-head" onClick={() => setOpen(!open)} title="Changes made by Claude Code">
+        <span className="note-mark" aria-hidden="true">
+          ›_
+        </span>
+        <span className="tool-label">Claude Code</span>
+        <span className="tool-detail">
+          {actions.length > 1 ? `${actions.length} changes · ${last}` : last}
+        </span>
+      </button>
+      {open && (
+        <ul className="note-actions">
+          {actions.map((a, i) => (
+            <li key={i}>{a}</li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

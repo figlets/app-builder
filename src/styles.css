@@ -11,6 +11,7 @@
   --ok: #2f8f5b;
   --warn: #c98a12;
   --err: #c2412d;
+  --note: #5753c6; /* Claude Code notes in the chat */
   --code-bg: #f4f2ed;
   --term-bg: #1d1c1a;
   --term-text: #e8e4dc;
@@ -31,6 +32,7 @@
     --accent-soft: #3a2820;
     --code-bg: #262522;
     --term-bg: #111110;
+    --note: #9d9af0;
     color-scheme: dark;
   }
 }
@@ -526,6 +528,46 @@ pre {
   background: var(--code-bg);
   border-radius: 6px;
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* messages and activity from Claude Code (via the bridge) */
+.msg.note {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--note);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--note) 8%, transparent);
+}
+.note-from {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--note);
+}
+.note-mark {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--note);
+  flex: none;
+}
+.msg.note .msg-text > :last-child {
+  margin-bottom: 0;
+}
+.note-activity .tool-head {
+  background: color-mix(in srgb, var(--note) 6%, var(--panel-2));
+}
+.note-actions {
+  margin: 4px 0 0;
+  padding: 8px 8px 8px 26px;
+  background: var(--code-bg);
+  border-radius: 6px;
+  font-family: var(--mono);
+  font-size: 12px;
   overflow-wrap: anywhere;
 }
 .composer {

@@ -17,7 +17,9 @@ export interface AssistantMeta {
 export type ChatMessage =
   | { role: "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[]; _meta?: AssistantMeta }
-  | { role: "tool"; tool_call_id: string; content: string };
+  | { role: "tool"; tool_call_id: string; content: string }
+  // Posted by Claude Code through the bridge: a message (`content`) or a run of actions it took (`actions`).
+  | { role: "note"; from: "claude-code"; content: string; actions?: string[] };
 
 const MAX_STEPS = 40;
 const MAX_TOOL_OUTPUT = 12_000;
@@ -226,11 +228,24 @@ export async function executeTool(name: string, rawArgs: string): Promise<{ resu
 /** Convert stored history into what the API accepts (drop UI-only fields and empty turns). */
 function toApiMessages(history: ChatMessage[], figletsUrl: string) {
   const out: unknown[] = [{ role: "system", content: SYSTEM_PROMPT + figletsSection(figletsUrl) }];
+  let noteMsg: { role: "user"; content: string } | null = null; // consecutive notes share one message
   for (const m of history) {
+    if (m.role !== "note") noteMsg = null;
     if (m.role === "assistant") {
       const hasTools = !!m.tool_calls?.length;
       if (!m.content && !hasTools) continue;
       out.push({ role: "assistant", content: m.content || null, ...(hasTools ? { tool_calls: m.tool_calls } : {}) });
+    } else if (m.role === "note") {
+      // Context, not a request: another agent (Claude Code) changed the project from outside this chat.
+      const body = [m.content, ...(m.actions ?? []).map((a) => `- ${a}`)].filter(Boolean).join("\n");
+      if (noteMsg) noteMsg.content += `\n${body}`;
+      else {
+        noteMsg = {
+          role: "user",
+          content: `[Update from Claude Code, a separate coding agent the user runs in their terminal that also works on this project. For context only; not a request to you.]\n${body}`,
+        };
+        out.push(noteMsg);
+      }
     } else {
       out.push(m);
     }

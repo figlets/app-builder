@@ -235,6 +235,9 @@ const server = new McpServer(
       "run_command runs in a limited shell (jsh: npm, npx, node, ls, cat, mkdir, rm); commands must terminate. " +
       "Paths are relative to the project root. After changes, run `npm run build` and check get_dev_server_logs. " +
       "Apps are published as static files under an arbitrary sub-path, so use relative URLs and hash routing. " +
+      "The user may be watching the tab: use post_message for brief progress updates at meaningful steps " +
+      "(what you are about to do, a milestone, a question or blocker, a summary when done). Your file changes and " +
+      "commands already appear in the tab's chat automatically, so don't narrate each one. " +
       "If a tool says no tab is connected, show the user the pairing code it gives.",
   },
 );
@@ -336,6 +339,17 @@ tool(
   "Read the chat between the user and App Builder's built-in agent for the open project (useful for context on what was built and why).",
   { limit: z.number().int().positive().optional().describe("Only the last N messages (default 30)") },
   { method: "get_chat", annotations: readOnly },
+);
+
+tool(
+  "post_message",
+  "Show a short update in the App Builder tab's chat, marked as coming from Claude Code, so the user watching the tab " +
+    "can follow along. It is saved with the project's chat, and App Builder's built-in agent sees it as context later. " +
+    "Post at meaningful steps: a one-line plan when you start a task, a milestone, a question or blocker, and a brief " +
+    "summary when done. Don't post after every action: file writes, edits, deletes and commands already appear in the " +
+    "chat automatically as a compact activity row. Markdown subset: paragraphs, bullet lists, `code`, **bold**, code fences.",
+  { text: z.string().min(1).max(8000).describe("The message, a few sentences at most") },
+  { method: "post_message" },
 );
 
 tool(

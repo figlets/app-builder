@@ -40,6 +40,10 @@ function formatChat(messages: ChatMessage[], limit: number): string {
   if (shown.length < messages.length) lines.push(`(${messages.length - shown.length} earlier messages omitted)`);
   for (const m of shown) {
     if (m.role === "user") lines.push(`USER: ${m.content}`);
+    else if (m.role === "note") {
+      if (m.content) lines.push(`CLAUDE CODE: ${m.content}`);
+      for (const a of m.actions ?? []) lines.push(`  [Claude Code: ${a}]`);
+    }
     else if (m.role === "assistant") {
       if (m.content) lines.push(`AGENT: ${m.content}`);
       for (const c of m.tool_calls ?? []) {
@@ -56,6 +60,24 @@ function formatChat(messages: ChatMessage[], limit: number): string {
     }
   }
   return lines.join("\n") || "(no messages yet)";
+}
+
+/** One-line summary of a bridge tool call that changed something, for the chat's activity row. */
+function describeAction(name: string, args: Record<string, unknown>, result: string): string | null {
+  switch (name) {
+    case "write_file":
+      return `Wrote ${args.path}`;
+    case "edit_file":
+      return `Edited ${args.path}`;
+    case "delete_file":
+      return `Deleted ${args.path}`;
+    case "run_command": {
+      const code = /^exit code: (\S+)/.exec(result)?.[1];
+      return `Ran ${String(args.command ?? "").slice(0, 200)}${code && code !== "0" ? ` (exit ${code})` : ""}`;
+    }
+    default:
+      return null; // reads and log checks aren't worth showing
+  }
 }
 
 function newProject(name = UNTITLED): Project {
@@ -222,6 +244,35 @@ export default function App() {
     }
   };
 
+  // ---- notes from Claude Code (shown in the chat, saved with it) ----
+  // While the built-in agent runs it owns the message list, so notes wait and are added after its turn.
+  const agentRunning = useRef(false);
+  const noteQueue = useRef<Extract<ChatMessage, { role: "note" }>[]>([]);
+
+  const flushNotes = useCallback(() => {
+    const cur = projectRef.current;
+    if (!cur || agentRunning.current || !noteQueue.current.length) return;
+    const messages = [...cur.messages];
+    for (const note of noteQueue.current.splice(0)) {
+      const last = messages[messages.length - 1];
+      // Consecutive actions collapse into one activity row.
+      if (note.actions && !note.content && last?.role === "note" && last.actions && !last.content) {
+        messages[messages.length - 1] = { ...last, actions: [...last.actions, ...note.actions].slice(-50) };
+      } else {
+        messages.push(note);
+      }
+    }
+    persist({ messages });
+  }, [persist]);
+
+  const addNote = useCallback(
+    (note: { content?: string; actions?: string[] }) => {
+      noteQueue.current.push({ role: "note", from: "claude-code", content: note.content ?? "", actions: note.actions });
+      flushNotes();
+    },
+    [flushNotes],
+  );
+
   const send = async (text: string) => {
     const cur = projectRef.current;
     if (!cur || running) return;
@@ -230,7 +281,9 @@ export default function App() {
       return;
     }
     const history: ChatMessage[] = [...cur.messages, { role: "user", content: text }];
-    const name = cur.name === UNTITLED && !cur.messages.length ? text.slice(0, 40) : cur.name;
+    const named = cur.name !== UNTITLED || cur.messages.some((m) => m.role === "user");
+    const name = named ? cur.name : text.slice(0, 40);
+    agentRunning.current = true;
     await persist({ messages: history, name });
 
     const controller = new AbortController();
@@ -255,8 +308,10 @@ export default function App() {
       runtime.reloadPreview();
       scheduleSnapshot();
     } finally {
+      agentRunning.current = false;
       setRunning(false);
       abortRef.current = null;
+      flushNotes();
     }
   };
 
@@ -356,6 +411,9 @@ export default function App() {
         const name = String(params.name ?? "");
         const args = (params.args ?? {}) as Record<string, unknown>;
         const { result, changed } = await executeTool(name, JSON.stringify(args));
+        const failed = /^(Error|Refused)\b/.test(result);
+        const action = failed ? null : describeAction(name, args, result);
+        if (action) addNote({ actions: [action] });
         if (changed) {
           scheduleSnapshot();
           // A new dependency in package.json: reinstall and restart the dev server (debounced).
@@ -364,7 +422,14 @@ export default function App() {
             depsTimer.current = setTimeout(() => runtime.syncDependencies().catch(() => {}), 1500);
           }
         }
-        return { text: (busy && changed ? `Note: ${busy}\n` : "") + result, isError: /^(Error|Refused)\b/.test(result) };
+        return { text: (busy && changed ? `Note: ${busy}\n` : "") + result, isError: failed };
+      }
+      case "post_message": {
+        const text = String(params.text ?? "").trim().slice(0, 8000);
+        if (!text) return { text: "Nothing to post: text is empty.", isError: true };
+        if (!projectRef.current) return { text: "No project is open yet.", isError: true };
+        addNote({ content: text });
+        return { text: agentRunning.current ? "Posted (shown after App Builder's agent finishes its turn)." : "Posted." };
       }
       case "get_chat": {
         const limit = Math.min(Math.max(Number(params.limit) || 30, 1), 500);
@@ -384,6 +449,7 @@ export default function App() {
         if (!ok) return { text: "The user declined to publish.", isError: true };
         const res = await publish();
         if (typeof res === "string") return { text: `Publish failed: ${res}`, isError: true };
+        addNote({ actions: [`Published to ${res.figureUrl}`] });
         return {
           text: `Published "${cur.name}" to ${res.figureUrl}` + (res.sourceError ? `\n(source not included: ${res.sourceError})` : ""),
         };

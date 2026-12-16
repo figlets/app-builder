@@ -43,6 +43,13 @@ agent's chat, list, create and switch projects, reload the preview, and publish 
 confirm first). Changes show up live in the tab: the preview hot-reloads, the Code tab updates, the project is
 saved, and editing `package.json` reinstalls dependencies.
 
+The chat in the tab shows what Claude Code is doing. Its file changes and commands appear as one compact
+"Claude Code" row that you can expand, and Claude can post short progress messages with the `post_message` tool.
+Both are marked as coming from Claude Code and are saved with the project's chat. App Builder's own agent sees them
+on its next turn as context, in a user-role note marked "not a request", so it knows what changed. They aren't
+assistant turns, because the in-app agent didn't write them. While the in-app agent is running, these updates wait
+and appear after its turn, so they never land in the middle of it.
+
 It works through a small local MCP server, `bridge/app-builder-bridge.mjs`. Claude Code starts it, and the
 App Builder tab connects to it at `ws://127.0.0.1` after you paste a pairing code.
 
