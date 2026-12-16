@@ -23,6 +23,11 @@ and shows a live preview.
   source as a new project, so you can keep changing it with the agent. (Text files only: binary files such as
   images aren't stored in projects yet.)
 
+- **figlets library.** The agent knows about [@figlets/lib1](https://github.com/figlets/lib1) (widgets and
+  utilities for scientific visualization: NWB/DANDI data in the browser, timelines, plots, 3D, ephys). For a
+  matching app it installs it from the URL in `https://figlets.github.io/lib1/versions.json` and reads the docs
+  and examples shipped in `node_modules/@figlets/lib1/` before writing code.
+
 ## Run
 
 ```bash

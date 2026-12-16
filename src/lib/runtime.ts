@@ -203,11 +203,24 @@ class Runtime {
 
   async startDev() {
     const wc = this.container;
-    this.devProc?.kill();
+    // Stop the previous server and wait until it's gone, so the port is free again.
+    const old = this.devProc;
+    this.devProc = null;
+    if (old) {
+      old.kill();
+      await Promise.race([old.exit, new Promise((r) => setTimeout(r, 3000))]);
+    }
     this.devLog = "";
     this.set({ status: "starting", message: "Starting dev server…", previewUrl: null });
-    this.log("$ npm run dev\n");
-    const proc = await wc.spawn("npm", ["run", "dev", "--", "--port", String(DEV_PORT)]);
+    // Run Vite's own entry point as a single process: killing `npm run dev` would leave
+    // its Vite child running (and holding the port). Fall back to the npm script.
+    const viteBin = "node_modules/vite/bin/vite.js";
+    const hasVite = await wc.fs.readFile(viteBin, "utf-8").then(() => true, () => false);
+    const args = ["--port", String(DEV_PORT), "--strictPort"];
+    this.log(hasVite ? `$ vite ${args.join(" ")}\n` : "$ npm run dev\n");
+    const proc = hasVite
+      ? await wc.spawn("node", [viteBin, ...args])
+      : await wc.spawn("npm", ["run", "dev", "--", ...args]);
     this.devProc = proc;
     this.pipe(proc, true);
     proc.exit.then((code) => {

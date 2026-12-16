@@ -22,6 +22,42 @@ export type ChatMessage =
 const MAX_STEPS = 40;
 const MAX_TOOL_OUTPUT = 12_000;
 
+// ---- figlets: a scientific-visualization library the agent can install ----
+// Not on npm. versions.json (GitHub Pages) names the current release; "install" is its jsDelivr URL,
+// which npm inside the WebContainer can fetch (GitHub Pages rejects npm's CORS preflight).
+const FIGLETS_SITE = "https://figlets.github.io/lib1";
+const FIGLETS_FALLBACK = "https://cdn.jsdelivr.net/gh/figlets/lib1@v0.1.0/releases/figlets-lib1-0.1.0.tgz";
+let figletsInstallUrl: Promise<string> | null = null;
+function getFigletsInstallUrl(): Promise<string> {
+  figletsInstallUrl ??= Promise.race([
+    fetch(`${FIGLETS_SITE}/versions.json`, { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((v: { install?: string }) => v.install || Promise.reject()),
+    new Promise<string>((_, reject) => setTimeout(reject, 4000)),
+  ]).catch(() => FIGLETS_FALLBACK);
+  return figletsInstallUrl;
+}
+
+function figletsSection(installUrl: string) {
+  return `
+
+Scientific visualization library (figlets):
+- For apps that visualize scientific experiments or datasets (especially neuroscience: NWB files on DANDI, trials,
+  spikes and units, timelines with a shared playhead, canvas plots such as rasters/PSTHs/heatmaps, 3D scenes, brain
+  atlas and probes, sound), use the figlets library, @figlets/lib1. Don't use it for unrelated apps.
+- Install it with run_command: npm install ${installUrl}
+  (it's not on npm; use exactly this URL. react, three and @react-three/fiber come with it as peer dependencies).
+- Add its Vite plugin in vite.config.ts: import figlets from "@figlets/lib1/vite"; then plugins: [react(), figlets()].
+- Before writing code with it, read node_modules/@figlets/lib1/docs/recipes.md (how to build an app, in order) and
+  node_modules/@figlets/lib1/docs/catalog.md (every widget and utility with props) with read_file. Complete example
+  apps are in node_modules/@figlets/lib1/examples/<name>/src (units-dashboard, auditory-cortex, amygdala-sleep,
+  ibl-session, gallery): read and adapt the closest one.
+- Import from subpaths: "@figlets/lib1/core", "@figlets/lib1/nwb", "@figlets/lib1/plots", "@figlets/lib1/timeline",
+  "@figlets/lib1/layout", "@figlets/lib1/ephys", etc. For the brain atlas, pass ATLAS_URL from "@figlets/lib1/ephys".
+- Data streams from DANDI in the browser; there is no server. Use the library's types (read the .d.ts files under
+  node_modules/@figlets/lib1/dist/<module>/ if the catalog isn't enough).`;
+}
+
 const SYSTEM_PROMPT = `You are an expert front-end engineer working inside a browser-based app builder.
 You build and modify a React + Vite + TypeScript project that runs in a WebContainer (Node.js in the browser).
 
@@ -188,8 +224,8 @@ export async function executeTool(name: string, rawArgs: string): Promise<{ resu
 }
 
 /** Convert stored history into what the API accepts (drop UI-only fields and empty turns). */
-function toApiMessages(history: ChatMessage[]) {
-  const out: unknown[] = [{ role: "system", content: SYSTEM_PROMPT }];
+function toApiMessages(history: ChatMessage[], figletsUrl: string) {
+  const out: unknown[] = [{ role: "system", content: SYSTEM_PROMPT + figletsSection(figletsUrl) }];
   for (const m of history) {
     if (m.role === "assistant") {
       const hasTools = !!m.tool_calls?.length;
@@ -228,7 +264,7 @@ async function streamCompletion(opts: {
     },
     body: JSON.stringify({
       model,
-      messages: toApiMessages(history),
+      messages: toApiMessages(history, await getFigletsInstallUrl()),
       tools: TOOLS,
       stream: true,
       usage: { include: true },
