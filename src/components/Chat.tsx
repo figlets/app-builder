@@ -18,11 +18,11 @@ interface Props {
 
 const SUGGESTIONS = [
   "A hello world app",
-  "Browse DANDI:000232: pick a session and show its subject, metadata and what's in the NWB file",
-  "A units dashboard for a DANDI:000232 session: trials, licks and a spike raster on a shared timeline, with a units table",
-  "Auditory cortex (DANDI:000986): play the tones and show pupil, running speed and spikes in sync",
-  "Sleep in DANDI:000061: sleep states, ripples and LFP on a timeline with a playhead",
-  "An IBL session (DANDI:000409) in 3D: the brain with probes and units, synced to the trial timeline",
+  "Show the title and description of DANDI:000232",
+  "List the sessions in DANDI:000232",
+  "Show the subject and session info of one DANDI:000232 session",
+  "List the units in one DANDI:000232 session in a table",
+  "Plot the trial start times of one DANDI:000232 session",
 ];
 
 export default function Chat(props: Props) {
