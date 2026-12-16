@@ -181,8 +181,8 @@ const BODY_SNIPPET = `
     a.href = manageUrl;
     a.target = "_blank";
     a.rel = "noopener";
-    a.title = "Manage this figure on figpack (pin, renew)";
-    a.setAttribute("aria-label", "Manage on figpack");
+    // No title attribute: some browsers render its native tooltip as a blank white box.
+    a.setAttribute("aria-label", "Manage this figure on figpack (pin, renew)");
     a.textContent = "figpack";
     a.style.cssText = [
       "all:initial", "position:fixed", "right:6px", "bottom:6px", "z-index:2147483647",
