@@ -16,6 +16,7 @@ interface Props {
 }
 
 const SUGGESTIONS = [
+  "A hello world app",
   "A todo list with filters and local storage",
   "A pomodoro timer with a circular progress ring",
   "A markdown note-taking app with live preview",

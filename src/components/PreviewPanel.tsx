@@ -33,6 +33,23 @@ export default function PreviewPanel(props: Props) {
   const [tab, setTab] = useState<Tab>("preview");
   const [reloadKey, setReloadKey] = useState(0);
   const [buildFailed, setBuildFailed] = useState(false);
+  const [fullPage, setFullPage] = useState(false);
+  const [showBuild, setShowBuild] = useState(false);
+  // Under a sub-path (e.g. GitHub Pages), WebContainer previews can't open in a
+  // new tab: they redirect to <origin>/webcontainer/connect/, outside the app.
+  const canOpenTabs = import.meta.env.BASE_URL === "/";
+  const frameUrl = showBuild && rt.buildUrl ? rt.buildUrl : rt.previewUrl;
+
+  useEffect(() => {
+    if (!fullPage) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setFullPage(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullPage]);
+
+  useEffect(() => {
+    if (!rt.buildUrl) setShowBuild(false);
+  }, [rt.buildUrl]);
 
   const build = async () => {
     setBuildFailed(false);
@@ -55,7 +72,7 @@ export default function PreviewPanel(props: Props) {
   };
 
   return (
-    <section className="preview">
+    <section className={"preview" + (fullPage ? " full-page" : "")}>
       <header className="preview-header">
         <div className="tabs" role="tablist">
           {(["preview", "code", "terminal"] as Tab[]).map((t) => (
@@ -69,26 +86,51 @@ export default function PreviewPanel(props: Props) {
           {STATUS_TEXT[rt.status]}
         </span>
         <div className="preview-actions">
-          <button className="icon-btn" title="Reload preview" onClick={() => setReloadKey((k) => k + 1)} disabled={!rt.previewUrl}>
+          <button className="icon-btn" title="Reload preview" onClick={() => setReloadKey((k) => k + 1)} disabled={!frameUrl}>
             ↻
           </button>
-          {rt.previewUrl ? (
-            <a className="btn btn-small" href={rt.previewUrl} target="_blank" rel="noreferrer" title="Works while this tab stays open">
-              Open in new tab ↗
-            </a>
-          ) : (
-            <button className="btn btn-small" disabled>
-              Open in new tab ↗
-            </button>
-          )}
+          <button
+            className="icon-btn"
+            title="Full page (Esc to exit)"
+            aria-label="Full page"
+            onClick={() => {
+              setTab("preview");
+              setFullPage(true);
+            }}
+            disabled={!frameUrl}
+          >
+            ⤢
+          </button>
+          {canOpenTabs &&
+            (rt.previewUrl ? (
+              <a className="btn btn-small" href={rt.previewUrl} target="_blank" rel="noreferrer" title="Works while this tab stays open">
+                Open in new tab ↗
+              </a>
+            ) : (
+              <button className="btn btn-small" disabled>
+                Open in new tab ↗
+              </button>
+            ))}
           <button className="btn btn-small" onClick={build} disabled={rt.building || rt.status === "booting" || rt.status === "installing"}>
             {rt.building ? "Building…" : "Build"}
           </button>
-          {rt.buildUrl && (
-            <a className="btn btn-small btn-primary" href={rt.buildUrl} target="_blank" rel="noreferrer">
-              Open build ↗
-            </a>
-          )}
+          {rt.buildUrl &&
+            (canOpenTabs ? (
+              <a className="btn btn-small btn-primary" href={rt.buildUrl} target="_blank" rel="noreferrer">
+                Open build ↗
+              </a>
+            ) : (
+              <button
+                className={"btn btn-small" + (showBuild ? " btn-primary" : "")}
+                onClick={() => {
+                  setTab("preview");
+                  setShowBuild(!showBuild);
+                }}
+                title={showBuild ? "Back to the live dev preview" : "Show the production build in the preview"}
+              >
+                {showBuild ? "View dev" : "View build"}
+              </button>
+            ))}
           <button className="btn btn-small" onClick={download} title="Download source as .zip">
             ⤓ Zip
           </button>
@@ -147,9 +189,14 @@ export default function PreviewPanel(props: Props) {
       )}
       {buildFailed && <div className="banner error">Build failed. See the Terminal tab, or ask the agent to fix it.</div>}
       <div className="preview-body">
+        {fullPage && (
+          <button className="full-page-exit" onClick={() => setFullPage(false)} title="Exit full page (Esc)">
+            ✕ Exit full page
+          </button>
+        )}
         <div className="pane" hidden={tab !== "preview"}>
-          {rt.previewUrl ? (
-            <iframe key={`${reloadKey}-${rt.previewNonce}`} src={rt.previewUrl} title="App preview" allow="cross-origin-isolated; clipboard-write" />
+          {frameUrl ? (
+            <iframe key={`${reloadKey}-${rt.previewNonce}`} src={frameUrl!} title="App preview" allow="cross-origin-isolated; clipboard-write" />
           ) : (
             <div className="preview-placeholder">
               {rt.status === "error" ? (

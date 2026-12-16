@@ -618,6 +618,35 @@ pre {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+.preview.full-page {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: var(--bg);
+}
+.preview.full-page .preview-header,
+.preview.full-page .banner {
+  display: none;
+}
+.full-page-exit {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 2;
+  padding: 4px 10px;
+  border: none;
+  border-radius: 999px;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  font-size: 12px;
+  cursor: pointer;
+  opacity: 0.6;
+  transition: opacity 0.15s;
+}
+.full-page-exit:hover,
+.full-page-exit:focus-visible {
+  opacity: 1;
+}
 .preview-body {
   flex: 1;
   position: relative;
