@@ -26,7 +26,7 @@ const MAX_TOOL_OUTPUT = 12_000;
 // Not on npm. versions.json (GitHub Pages) names the current release; "install" is its jsDelivr URL,
 // which npm inside the WebContainer can fetch (GitHub Pages rejects npm's CORS preflight).
 const FIGLETS_SITE = "https://figlets.github.io/lib1";
-const FIGLETS_FALLBACK = "https://cdn.jsdelivr.net/gh/figlets/lib1@v0.1.0/releases/figlets-lib1-0.1.0.tgz";
+const FIGLETS_FALLBACK = "https://cdn.jsdelivr.net/gh/figlets/lib1@v0.1.1/releases/figlets-lib1-0.1.1.tgz";
 let figletsInstallUrl: Promise<string> | null = null;
 function getFigletsInstallUrl(): Promise<string> {
   figletsInstallUrl ??= Promise.race([
