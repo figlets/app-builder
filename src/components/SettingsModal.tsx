@@ -1,10 +1,65 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import type { Settings } from "../lib/storage";
 import { formatPrice, startOAuth, suggestedModels, type ModelInfo } from "../lib/openrouter";
+import { bridge } from "../lib/bridge";
+
+const SETUP_CMD = "claude mcp add app-builder -- node /path/to/app-builder/bridge/app-builder-bridge.mjs";
+
+/** Pair this tab with a Claude Code session running the app-builder MCP server. */
+function ClaudeCodeSection({ sectionRef }: { sectionRef: RefObject<HTMLElement | null> }) {
+  const link = useSyncExternalStore(bridge.subscribe, bridge.getState);
+  const [code, setCode] = useState(link.code);
+  const active = link.status === "connected" || link.status === "connecting";
+  const connect = () => code.trim() && bridge.connect(code);
+
+  return (
+    <section className="settings-section" ref={sectionRef}>
+      <h3>Claude Code</h3>
+      <p className="hint">
+        Let a Claude Code session in your terminal read and change the open project: files, shell commands, dev-server
+        logs and switching projects. Add the bridge to Claude Code once (see the README), then ask Claude for the pairing
+        code and paste it here. The connection goes only to 127.0.0.1 on this computer.
+      </p>
+      <div className="key-row">
+        <input
+          placeholder="Pairing code, e.g. 51735-k3f9x2p8q7"
+          value={code}
+          onChange={(e) => setCode(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && connect()}
+          autoComplete="off"
+          spellCheck={false}
+          disabled={active}
+        />
+        {active ? (
+          <button className="btn" onClick={() => bridge.disconnect()}>
+            Disconnect
+          </button>
+        ) : (
+          <button className="btn btn-primary" onClick={connect} disabled={!code.trim()}>
+            Connect
+          </button>
+        )}
+      </div>
+      <div className="key-actions">
+        <details className="bridge-setup">
+          <summary>Setup</summary>
+          <code>{SETUP_CMD}</code>
+          <span>
+            Chrome and Firefox ask once to let this site reach your device; allow it. Safari blocks this from the https
+            site, so run App Builder locally (<code>npm run dev</code>) to use Claude Code with Safari.
+          </span>
+        </details>
+        <span className={"key-status bridge-status " + link.status}>
+          {link.status === "off" ? "Not connected" : link.message || link.status}
+        </span>
+      </div>
+    </section>
+  );
+}
 
 interface Props {
   settings: Settings;
-  focus: false | "openrouter" | "figpack";
+  focus: false | "openrouter" | "figpack" | "claude";
   models: ModelInfo[] | null;
   modelsError: string | null;
   onChange: (patch: Partial<Settings>) => void;
@@ -18,11 +73,13 @@ export default function SettingsModal({ settings, focus, models, modelsError, on
   const [figpackDraft, setFigpackDraft] = useState(settings.figpackApiKey);
   const [showFigpack, setShowFigpack] = useState(false);
   const figpackRef = useRef<HTMLElement>(null);
+  const claudeRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
-    if (focus === "figpack") {
-      figpackRef.current?.scrollIntoView({ block: "nearest" });
-      figpackRef.current?.querySelector("input")?.focus();
+    const target = focus === "figpack" ? figpackRef.current : focus === "claude" ? claudeRef.current : null;
+    if (target) {
+      target.scrollIntoView({ block: "nearest" });
+      target.querySelector("input")?.focus();
     }
   }, [focus]);
   const [showKey, setShowKey] = useState(false);
@@ -157,6 +214,8 @@ export default function SettingsModal({ settings, focus, models, modelsError, on
             </span>
           </div>
         </section>
+
+        <ClaudeCodeSection sectionRef={claudeRef} />
 
         <section className="settings-section models-section">
           <h3>Model</h3>

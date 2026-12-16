@@ -30,6 +30,71 @@ npm install
 npm run dev        # http://localhost:5317
 ```
 
+## Use with Claude Code
+
+Claude Code in your terminal can work on the project open in an App Builder tab: list, read, write, edit and
+delete files, run shell commands in the sandbox, read dev-server logs and preview errors, read the built-in
+agent's chat, list, create and switch projects, reload the preview, and publish to figpack (the tab asks you to
+confirm first). Changes show up live in the tab: the preview hot-reloads, the Code tab updates, the project is
+saved, and editing `package.json` reinstalls dependencies.
+
+It works through a small local MCP server, `bridge/app-builder-bridge.mjs`. Claude Code starts it, and the
+App Builder tab connects to it at `ws://127.0.0.1` after you paste a pairing code.
+
+**Setup (once).** Needs Node 18+.
+
+```bash
+git clone https://github.com/figlets/app-builder.git
+```
+
+```bash
+cd app-builder/bridge && npm install
+```
+
+```bash
+claude mcp add --scope user app-builder -- node "$PWD/app-builder-bridge.mjs"
+```
+
+(`--scope user` makes it available in every project; leave it out to add it to the current project only.)
+
+**Connect.**
+
+1. Start Claude Code and ask it to connect to App Builder (or to do anything with it). The tools reply with a
+   pairing code such as `51735-k3f9x2p8q7` until a tab is connected, and Claude shows it to you.
+2. In App Builder, open **Settings → Claude Code**, paste the code and click **Connect**. Chrome and Firefox
+   ask once whether the site may reach apps on this device; allow it.
+3. A "Claude Code connected" badge appears in the sidebar, with the last thing Claude did.
+
+The tab remembers the code and reconnects after a reload, or after a short drop, for as long as that Claude
+Code session runs. A new session prints a new code. To keep one code across sessions, set a fixed secret:
+`claude mcp add --env APP_BUILDER_BRIDGE_TOKEN=<6-64 letters or digits> app-builder -- node …`.
+
+**Browsers.** Chrome and Firefox allow `https://figlets.github.io` to open `ws://127.0.0.1` because loopback
+addresses are exempt from mixed-content blocking, behind a one-time local-network permission prompt. Safari
+blocks it from https pages, so with Safari run App Builder locally (`npm run dev`) and use
+http://localhost:5317.
+
+**Security.**
+- The bridge listens on 127.0.0.1 only.
+- It accepts WebSocket connections only from the App Builder origins: `https://figlets.github.io`,
+  `http://localhost:5317` and `5318`, and `127.0.0.1` on the same ports. Every other website is refused,
+  and so is any connection without an Origin header.
+- The tab must then send the pairing code, which is a random secret per bridge process.
+- Commands only flow from Claude Code to the tab. Nothing on the WebSocket side can call tools or reach
+  Claude Code's machine; the tab only answers requests.
+- One tab is connected at a time. A newer tab replaces the older one.
+
+**Options** (flags after the script path, or environment variables via `claude mcp add -e`):
+
+| Flag | Env var | Default |
+| --- | --- | --- |
+| `--port N` | `APP_BUILDER_BRIDGE_PORT` | 51735; if taken, the next free port up to 51744 (the port is part of the code) |
+| `--allow-origin URL` | `APP_BUILDER_ORIGINS` (comma-separated) | extra page origins to accept, e.g. a self-hosted copy |
+| `--token SECRET` | `APP_BUILDER_BRIDGE_TOKEN` | random per run |
+
+To try the bridge without Claude Code, run `node bridge/test-client.mjs status list_files`. It starts the bridge
+with the code `51735-devtest123`, waits for a tab to pair, and calls the tools listed.
+
 ## How it works
 
 | Piece | File |
@@ -40,6 +105,8 @@ npm run dev        # http://localhost:5317
 | IndexedDB projects, localStorage settings | `src/lib/storage.ts` |
 | Starter template for new projects (Vite 6 + React 19) | `src/lib/template.ts` |
 | figpack publish (create figure, signed-URL uploads, manifest, finalize) | `src/lib/figpack.ts` |
+| Claude Code connection: pairing, WebSocket client, request handling | `src/lib/bridge.ts`, `src/App.tsx` |
+| Claude Code MCP server (stdio) + local WebSocket bridge | `bridge/app-builder-bridge.mjs` |
 
 The agent's tools are `list_files`, `read_file`, `write_file`, `edit_file`, `delete_file`,
 `run_command` (shell inside the sandbox, e.g. `npm install x`, `npm run build`) and

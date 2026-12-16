@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { runAgent, type ChatMessage } from "./lib/agent";
-import { runtime } from "./lib/runtime";
+import { executeTool, runAgent, type ChatMessage } from "./lib/agent";
+import { runtime, type RuntimeStatus } from "./lib/runtime";
+import { bridge, type BridgeHandler } from "./lib/bridge";
 import {
   deleteProject,
   getProject,
@@ -13,7 +14,7 @@ import {
   type Settings,
 } from "./lib/storage";
 import { TEMPLATE_FILES } from "./lib/template";
-import { fetchFigureSource, publishToFigpack, refreshFigure } from "./lib/figpack";
+import { fetchFigureSource, publishToFigpack, refreshFigure, type FigpackPublish } from "./lib/figpack";
 import { completeOAuthIfPresent, defaultModel, fetchModels, type ModelInfo } from "./lib/openrouter";
 import Sidebar from "./components/Sidebar";
 import Chat from "./components/Chat";
@@ -21,6 +22,41 @@ import PreviewPanel from "./components/PreviewPanel";
 import SettingsModal from "./components/SettingsModal";
 
 const UNTITLED = "Untitled app";
+
+/** Poll the sandbox until it reaches one of `until` (or times out); returns the last status. */
+async function waitForSandbox(until: RuntimeStatus[], timeoutMs: number): Promise<RuntimeStatus> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const s = runtime.getState().status;
+    if (until.includes(s) || Date.now() > end) return s;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
+
+/** Compact transcript of a project's chat, for Claude Code's get_chat tool. */
+function formatChat(messages: ChatMessage[], limit: number): string {
+  const lines: string[] = [];
+  const shown = messages.slice(-limit);
+  if (shown.length < messages.length) lines.push(`(${messages.length - shown.length} earlier messages omitted)`);
+  for (const m of shown) {
+    if (m.role === "user") lines.push(`USER: ${m.content}`);
+    else if (m.role === "assistant") {
+      if (m.content) lines.push(`AGENT: ${m.content}`);
+      for (const c of m.tool_calls ?? []) {
+        let detail = "";
+        try {
+          const a = JSON.parse(c.function.arguments || "{}");
+          detail = a.path ?? a.command ?? "";
+        } catch {
+          /* partial */
+        }
+        lines.push(`  [${c.function.name}${detail ? ` ${detail}` : ""}]`);
+      }
+      if (m._meta?.error) lines.push(`  (error: ${m._meta.error})`);
+    }
+  }
+  return lines.join("\n") || "(no messages yet)";
+}
 
 function newProject(name = UNTITLED): Project {
   const now = Date.now();
@@ -41,7 +77,8 @@ export default function App() {
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project | null>(null);
   const [running, setRunning] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState<false | "openrouter" | "figpack">(false);
+  const [settingsOpen, setSettingsOpen] = useState<false | "openrouter" | "figpack" | "claude">(false);
+  const [confirmPublish, setConfirmPublish] = useState<null | ((ok: boolean) => void)>(null);
   const [publishStatus, setPublishStatus] = useState<string | null>(null);
   const [publishError, setPublishError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -63,7 +100,7 @@ export default function App() {
 
   const openProject = useCallback(async (p: Project) => {
     setProject(p);
-    runtime.open(p.id, p.files);
+    return runtime.open(p.id, p.files); // resolves once the dev server is starting
   }, []);
 
   // ---- startup: OAuth callback, model catalog, projects ----
@@ -225,12 +262,14 @@ export default function App() {
 
   const stop = () => abortRef.current?.abort();
 
-  const publish = async () => {
+  /** Returns the new publish, or an error message. */
+  const publish = async (): Promise<FigpackPublish | string> => {
     const cur = projectRef.current;
-    if (!cur || publishStatus) return;
+    if (!cur) return "No project is open.";
+    if (publishStatus) return "A publish is already in progress.";
     if (!settings.figpackApiKey) {
       setSettingsOpen("figpack");
-      return;
+      return "No figpack API key is set. The user needs to add one in Settings.";
     }
     setPublishError(null);
     setPublishStatus("Building…");
@@ -251,11 +290,118 @@ export default function App() {
       } else {
         setNotice("Published to figpack.");
       }
+      return pub;
     } catch (err) {
-      setPublishError((err as Error)?.message ?? String(err));
+      const msg = (err as Error)?.message ?? String(err);
+      setPublishError(msg);
+      return msg;
     } finally {
       setPublishStatus(null);
     }
+  };
+
+  // ---- Claude Code bridge: requests from a paired Claude Code session ----
+  const depsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const bridgeHandler = useRef<BridgeHandler>(null!);
+  bridgeHandler.current = async (method, params) => {
+    const busy = running ? "App Builder's own agent is working on this project right now. " : "";
+    switch (method) {
+      case "status": {
+        const cur = projectRef.current;
+        const s = runtime.getState();
+        return {
+          text: [
+            `Project: ${cur ? `${cur.name} (id ${cur.id})` : "(none open)"}`,
+            `Sandbox: ${s.status}${s.message ? ` (${s.message})` : ""}`,
+            `Built-in agent: ${running ? "running" : "idle"}`,
+            publishStatus ? `Publishing: ${publishStatus}` : "",
+            cur?.publishes?.length ? `Last published: ${cur.publishes[cur.publishes.length - 1].figureUrl}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n"),
+        };
+      }
+      case "list_projects": {
+        const list = await listProjects();
+        const cur = projectRef.current?.id;
+        return {
+          text: list
+            .map((p) => `${p.id}  ${p.name}  (updated ${new Date(p.updatedAt).toLocaleString()})${p.id === cur ? "  [open]" : ""}`)
+            .join("\n"),
+        };
+      }
+      case "open_project":
+      case "create_project": {
+        if (running || publishStatus) return { text: `${busy}Can't switch projects while it is busy.`, isError: true };
+        let p: Project | undefined;
+        if (method === "open_project") {
+          p = await getProject(String(params.id ?? ""));
+          if (!p) return { text: `No project with id "${params.id}". Use list_projects.`, isError: true };
+        } else {
+          p = newProject(String(params.name ?? "").trim() || UNTITLED);
+          await saveProject(p);
+          await refreshList();
+        }
+        if (p.id !== projectRef.current?.id || runtime.getState().status === "error") await openProject(p);
+        const s = await waitForSandbox(["ready", "error"], 280_000);
+        return {
+          text: `Opened "${p.name}" (id ${p.id}). Sandbox: ${s}${runtime.getState().message ? ` (${runtime.getState().message})` : ""}`,
+          isError: s === "error",
+        };
+      }
+      case "tool": {
+        if (!projectRef.current) return { text: "No project is open yet.", isError: true };
+        const s = await waitForSandbox(["installing", "starting", "ready", "error"], 60_000);
+        if (s === "idle" || s === "booting") return { text: "The sandbox is still starting. Try again shortly.", isError: true };
+        const name = String(params.name ?? "");
+        const args = (params.args ?? {}) as Record<string, unknown>;
+        const { result, changed } = await executeTool(name, JSON.stringify(args));
+        if (changed) {
+          scheduleSnapshot();
+          // A new dependency in package.json: reinstall and restart the dev server (debounced).
+          if (args.path === "package.json" || args.path === "./package.json") {
+            clearTimeout(depsTimer.current);
+            depsTimer.current = setTimeout(() => runtime.syncDependencies().catch(() => {}), 1500);
+          }
+        }
+        return { text: (busy && changed ? `Note: ${busy}\n` : "") + result, isError: /^(Error|Refused)\b/.test(result) };
+      }
+      case "get_chat": {
+        const limit = Math.min(Math.max(Number(params.limit) || 30, 1), 500);
+        return { text: formatChat(projectRef.current?.messages ?? [], limit) };
+      }
+      case "reload_preview":
+        runtime.reloadPreview();
+        return { text: "Reloaded the preview." };
+      case "publish": {
+        const cur = projectRef.current;
+        if (!cur) return { text: "No project is open.", isError: true };
+        if (!settings.figpackApiKey) {
+          setSettingsOpen("figpack");
+          return { text: "No figpack API key is set. Ask the user to add one in App Builder's Settings.", isError: true };
+        }
+        const ok = await new Promise<boolean>((resolve) => setConfirmPublish(() => resolve));
+        if (!ok) return { text: "The user declined to publish.", isError: true };
+        const res = await publish();
+        if (typeof res === "string") return { text: `Publish failed: ${res}`, isError: true };
+        return {
+          text: `Published "${cur.name}" to ${res.figureUrl}` + (res.sourceError ? `\n(source not included: ${res.sourceError})` : ""),
+        };
+      }
+      default:
+        return { text: `Unknown request "${method}". The bridge may be newer than this App Builder page; reload it.`, isError: true };
+    }
+  };
+
+  useEffect(() => {
+    bridge.setHandler((method, params) => bridgeHandler.current(method, params));
+    bridge.resume(); // reconnect after a reload if the user paired earlier
+    return () => bridge.setHandler(null);
+  }, []);
+
+  const answerPublish = (ok: boolean) => {
+    confirmPublish?.(ok);
+    setConfirmPublish(null);
   };
 
   // Pick up pins/renewals made in figpack-manage for the open project's figures.
@@ -289,6 +435,7 @@ export default function App() {
         onRename={handleRename}
         onDelete={handleDelete}
         onSettings={() => setSettingsOpen("openrouter")}
+        onClaudeCode={() => setSettingsOpen("claude")}
         hasKey={!!settings.apiKey}
       />
       <Chat
@@ -321,6 +468,30 @@ export default function App() {
           onChange={setSettings}
           onClose={() => setSettingsOpen(false)}
         />
+      )}
+      {confirmPublish && (
+        <div className="modal-backdrop">
+          <div className="modal confirm-modal" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+            <header className="modal-header">
+              <h2 id="confirm-title">Publish to figpack?</h2>
+            </header>
+            <section className="settings-section">
+              <p className="confirm-text">
+                Claude Code wants to publish <strong>{project?.name ?? "this project"}</strong> to figpack with your
+                figpack API key. It becomes a new public figure on figures.figpack.org, which expires after 24 hours
+                unless you pin or renew it.
+              </p>
+              <div className="confirm-actions">
+                <button className="btn" onClick={() => answerPublish(false)}>
+                  Don't publish
+                </button>
+                <button className="btn btn-primary" autoFocus onClick={() => answerPublish(true)}>
+                  Publish
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
       )}
       {notice && (
         <div className="toast" role="status" onClick={() => setNotice(null)}>

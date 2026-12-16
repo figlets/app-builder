@@ -1,0 +1,24 @@
+{
+  "name": "app-builder-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "MCP server that lets Claude Code work on the project open in an App Builder browser tab",
+  "type": "module",
+  "bin": {
+    "app-builder-bridge": "app-builder-bridge.mjs"
+  },
+  "files": [
+    "app-builder-bridge.mjs"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test-client.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.3",
+    "zod": "^4.6.7"
+  }
+}

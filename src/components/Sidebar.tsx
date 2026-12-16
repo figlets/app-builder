@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { ProjectSummary } from "../lib/storage";
+import { bridge } from "../lib/bridge";
 
 interface Props {
   projects: ProjectSummary[];
@@ -12,13 +13,17 @@ interface Props {
   onRename: (id: string, name: string) => void;
   onDelete: (id: string) => void;
   onSettings: () => void;
+  onClaudeCode: () => void;
 }
+
+const BRIDGE_LABEL = { off: "", connecting: "Claude Code: connecting…", connected: "Claude Code connected", error: "Claude Code: not connected" };
 
 export default function Sidebar(props: Props) {
   const { projects, currentId, disabled, hasKey } = props;
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [importing, setImporting] = useState<null | { url: string; busy: boolean; error: string | null }>(null);
+  const link = useSyncExternalStore(bridge.subscribe, bridge.getState);
 
   const runImport = async () => {
     if (!importing?.url.trim()) return;
@@ -121,6 +126,15 @@ export default function Sidebar(props: Props) {
           </div>
         ))}
       </nav>
+      {link.status !== "off" && (
+        <button className={"bridge-chip " + link.status} onClick={props.onClaudeCode} title={link.message}>
+          <span className="dot" />
+          <span className="bridge-chip-text">
+            {BRIDGE_LABEL[link.status]}
+            {link.status === "connected" && link.activity && <small>{link.activity}</small>}
+          </span>
+        </button>
+      )}
       <button className="settings-btn" onClick={props.onSettings}>
         <span className={"dot " + (hasKey ? "ok" : "warn")} />
         {hasKey ? "Settings" : "Add OpenRouter key"}

@@ -129,7 +129,7 @@ function truncate(s: string, max = MAX_TOOL_OUTPUT): string {
 }
 
 /** Execute one tool call. Returns the text result and whether files may have changed. */
-async function executeTool(name: string, rawArgs: string): Promise<{ result: string; changed: boolean }> {
+export async function executeTool(name: string, rawArgs: string): Promise<{ result: string; changed: boolean }> {
   let args: Record<string, string>;
   try {
     args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
