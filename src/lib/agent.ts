@@ -1,0 +1,352 @@
+// The coding agent: a streaming tool-use loop against OpenRouter's
+// OpenAI-compatible chat completions API. Tools act on the WebContainer.
+import { runtime } from "./runtime";
+
+export interface ToolCall {
+  id: string;
+  type: "function";
+  function: { name: string; arguments: string };
+}
+
+export interface AssistantMeta {
+  model?: string;
+  cost?: number;
+  error?: string;
+}
+
+export type ChatMessage =
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: ToolCall[]; _meta?: AssistantMeta }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+const MAX_STEPS = 40;
+const MAX_TOOL_OUTPUT = 12_000;
+
+const SYSTEM_PROMPT = `You are an expert front-end engineer working inside a browser-based app builder.
+You build and modify a React + Vite + TypeScript project that runs in a WebContainer (Node.js in the browser).
+
+Environment:
+- The project root contains package.json, vite.config.ts, index.html and src/. Entry point: src/main.tsx -> src/App.tsx.
+- A Vite dev server is ALREADY running and managed for you; the user sees a live preview with hot reload. Never run "npm run dev", "vite", or other long-running servers.
+- To add a dependency, use run_command with "npm install <package>". Prefer few, well-known packages.
+- run_command uses a limited shell (jsh). Common commands work: npm, npx, node, ls, cat, mkdir, rm.
+- There is no network access from the app at runtime besides what the browser allows.
+- Apps are published as static files under an arbitrary sub-path (e.g. https://host/figures/default/abc123/index.html),
+  on an origin shared with other apps. So: reference files via relative paths or import.meta.env.BASE_URL (never
+  absolute "/file" URLs); if you add client-side routing, use hash-based routing (e.g. HashRouter); and prefix any
+  localStorage/IndexedDB keys with a short, app-specific name. Do not create public/manifest.json (reserved).
+
+How to work:
+- Start by looking at the relevant files (list_files, read_file) unless the task is trivial.
+- Use edit_file for small, targeted changes; use write_file for new files or full rewrites. Always write complete file contents.
+- Keep code clean and organized into components. Make the UI look polished: good spacing, typography, and responsive layout. Plain CSS is fine.
+- After making changes, run "npm run build" to catch compile errors, and call get_dev_server_logs to check for runtime errors. Fix any problems you find.
+- When done, reply with a short summary of what you built or changed (a few sentences, no code dumps).`;
+
+const TOOLS = [
+  {
+    type: "function",
+    function: {
+      name: "list_files",
+      description: "List all project files (excluding node_modules and dist).",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "read_file",
+      description: "Read a text file from the project.",
+      parameters: {
+        type: "object",
+        properties: { path: { type: "string", description: "Path relative to project root, e.g. src/App.tsx" } },
+        required: ["path"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "write_file",
+      description: "Create or overwrite a file with the complete given content. Parent folders are created automatically.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string", description: "Path relative to project root" },
+          content: { type: "string", description: "Full file content" },
+        },
+        required: ["path", "content"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "edit_file",
+      description:
+        "Replace one exact occurrence of old_string with new_string in a file. old_string must match exactly (including whitespace) and be unique in the file.",
+      parameters: {
+        type: "object",
+        properties: {
+          path: { type: "string" },
+          old_string: { type: "string" },
+          new_string: { type: "string" },
+        },
+        required: ["path", "old_string", "new_string"],
+      },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "delete_file",
+      description: "Delete a file or folder.",
+      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "run_command",
+      description:
+        'Run a shell command in the project root and return its output, e.g. "npm install zustand" or "npm run build". Must terminate; never start servers.',
+      parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "get_dev_server_logs",
+      description: "Recent output of the running Vite dev server, plus uncaught errors from the preview page.",
+      parameters: { type: "object", properties: {}, required: [] },
+    },
+  },
+];
+
+function truncate(s: string, max = MAX_TOOL_OUTPUT): string {
+  if (s.length <= max) return s;
+  return `[…${s.length - max} earlier characters omitted…]\n` + s.slice(-max);
+}
+
+/** Execute one tool call. Returns the text result and whether files may have changed. */
+async function executeTool(name: string, rawArgs: string): Promise<{ result: string; changed: boolean }> {
+  let args: Record<string, string>;
+  try {
+    args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
+  } catch {
+    return { result: `Error: arguments were not valid JSON: ${rawArgs.slice(0, 200)}`, changed: false };
+  }
+  try {
+    switch (name) {
+      case "list_files":
+        return { result: (await runtime.listFiles()).join("\n") || "(no files)", changed: false };
+      case "read_file":
+        return { result: truncate(await runtime.readFile(args.path), 100_000), changed: false };
+      case "write_file":
+        await runtime.writeFile(args.path, args.content ?? "");
+        return { result: `Wrote ${args.path} (${(args.content ?? "").length} chars)`, changed: true };
+      case "edit_file": {
+        const content = await runtime.readFile(args.path);
+        const count = content.split(args.old_string).length - 1;
+        if (!args.old_string || count === 0)
+          return { result: `Error: old_string not found in ${args.path}. Read the file and try again.`, changed: false };
+        if (count > 1)
+          return {
+            result: `Error: old_string appears ${count} times in ${args.path}. Include more surrounding context.`,
+            changed: false,
+          };
+        await runtime.writeFile(args.path, content.replace(args.old_string, () => args.new_string ?? ""));
+        return { result: `Edited ${args.path}`, changed: true };
+      }
+      case "delete_file":
+        await runtime.remove(args.path);
+        return { result: `Deleted ${args.path}`, changed: true };
+      case "run_command": {
+        const cmd = (args.command ?? "").trim();
+        if (/^(npm\s+(run\s+)?(dev|start)|npx\s+vite\s*$|vite\s*$)/.test(cmd))
+          return { result: "Refused: the dev server is already running and managed for you.", changed: false };
+        const { exitCode, output } = await runtime.run(cmd);
+        return {
+          result: `exit code: ${exitCode ?? "timeout"}\n${truncate(output.trim()) || "(no output)"}`,
+          changed: true,
+        };
+      }
+      case "get_dev_server_logs": {
+        const s = runtime.getState();
+        return {
+          result: `dev server status: ${s.status}${s.message ? ` (${s.message})` : ""}\n` +
+            (truncate(runtime.getDevLog().trim(), 6000) || "(no output yet)"),
+          changed: false,
+        };
+      }
+      default:
+        return { result: `Error: unknown tool "${name}"`, changed: false };
+    }
+  } catch (err) {
+    return { result: `Error: ${(err as Error)?.message ?? String(err)}`, changed: false };
+  }
+}
+
+/** Convert stored history into what the API accepts (drop UI-only fields and empty turns). */
+function toApiMessages(history: ChatMessage[]) {
+  const out: unknown[] = [{ role: "system", content: SYSTEM_PROMPT }];
+  for (const m of history) {
+    if (m.role === "assistant") {
+      const hasTools = !!m.tool_calls?.length;
+      if (!m.content && !hasTools) continue;
+      out.push({ role: "assistant", content: m.content || null, ...(hasTools ? { tool_calls: m.tool_calls } : {}) });
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+interface StreamDelta {
+  content?: string | null;
+  tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[];
+}
+
+/** Stream one completion, mutating `msg` as tokens arrive. */
+async function streamCompletion(opts: {
+  apiKey: string;
+  model: string;
+  history: ChatMessage[];
+  msg: Extract<ChatMessage, { role: "assistant" }>;
+  signal: AbortSignal;
+  onDelta: () => void;
+}) {
+  const { apiKey, model, history, msg, signal, onDelta } = opts;
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    signal,
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": window.location.origin,
+      "X-Title": "App Builder",
+    },
+    body: JSON.stringify({
+      model,
+      messages: toApiMessages(history),
+      tools: TOOLS,
+      stream: true,
+      usage: { include: true },
+    }),
+  });
+  if (!res.ok || !res.body) {
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const j = await res.json();
+      detail = j?.error?.message ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(`OpenRouter error: ${detail}`);
+  }
+
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  const calls: ToolCall[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += value;
+    let nl: number;
+    while ((nl = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, nl).trim();
+      buffer = buffer.slice(nl + 1);
+      if (!line.startsWith("data:")) continue; // ignore keep-alive comments
+      const data = line.slice(5).trim();
+      if (data === "[DONE]") continue;
+      let chunk: {
+        choices?: { delta?: StreamDelta }[];
+        usage?: { cost?: number };
+        error?: { message?: string };
+      };
+      try {
+        chunk = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      if (chunk.error) throw new Error(`OpenRouter error: ${chunk.error.message ?? "unknown"}`);
+      if (chunk.usage?.cost != null) msg._meta = { ...msg._meta, cost: (msg._meta?.cost ?? 0) + chunk.usage.cost };
+      const delta = chunk.choices?.[0]?.delta;
+      if (!delta) continue;
+      if (delta.content) msg.content = (msg.content ?? "") + delta.content;
+      for (const tc of delta.tool_calls ?? []) {
+        const call = (calls[tc.index] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
+        if (tc.id) call.id = tc.id;
+        if (tc.function?.name) call.function.name += tc.function.name;
+        if (tc.function?.arguments) call.function.arguments += tc.function.arguments;
+      }
+      if (calls.length) msg.tool_calls = calls.filter(Boolean).map((c, i) => ({ ...c, id: c.id || `call_${i}` }));
+      onDelta();
+    }
+  }
+}
+
+export interface RunAgentOptions {
+  apiKey: string;
+  model: string;
+  history: ChatMessage[]; // must end with the new user message
+  signal: AbortSignal;
+  onUpdate: (messages: ChatMessage[]) => void;
+  onFilesChanged: () => void;
+}
+
+/** Run the agent until it stops calling tools. Returns the full updated history. */
+export async function runAgent(opts: RunAgentOptions): Promise<ChatMessage[]> {
+  const { apiKey, model, signal, onUpdate, onFilesChanged } = opts;
+  const history = [...opts.history];
+  const emit = () => onUpdate(history.map((m) => ({ ...m })));
+
+  try {
+    for (let step = 0; step < MAX_STEPS; step++) {
+      const msg: Extract<ChatMessage, { role: "assistant" }> = { role: "assistant", content: "", _meta: { model } };
+      history.push(msg);
+      await streamCompletion({ apiKey, model, history: history.slice(0, -1), msg, signal, onDelta: emit });
+      emit();
+      if (!msg.tool_calls?.length) return history;
+
+      for (const call of msg.tool_calls) {
+        if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+        const { result, changed } = await executeTool(call.function.name, call.function.arguments);
+        history.push({ role: "tool", tool_call_id: call.id, content: result });
+        emit();
+        if (changed) onFilesChanged();
+      }
+    }
+    history.push({
+      role: "assistant",
+      content: `Stopped after ${MAX_STEPS} steps. Send a message to let me continue.`,
+      _meta: { model },
+    });
+    return history;
+  } catch (err) {
+    const aborted = (err as Error)?.name === "AbortError";
+    const last = history[history.length - 1];
+    const note = aborted ? "Stopped by user." : (err as Error)?.message ?? String(err);
+    if (last?.role === "assistant" && !last.tool_calls?.length) {
+      last._meta = { ...last._meta, error: note };
+    } else {
+      history.push({ role: "assistant", content: null, _meta: { model, error: note } });
+    }
+    return history;
+  } finally {
+    // Every tool call needs a matching result, or the next request is rejected.
+    const answered = new Set(history.filter((m) => m.role === "tool").map((m) => (m as { tool_call_id: string }).tool_call_id));
+    for (let i = 0; i < history.length; i++) {
+      const m = history[i];
+      if (m.role !== "assistant" || !m.tool_calls) continue;
+      const missing = m.tool_calls.filter((c) => !answered.has(c.id));
+      if (!missing.length) continue;
+      // insert right after the assistant turn and any results that follow it
+      let j = i + 1;
+      while (j < history.length && history[j].role === "tool") j++;
+      history.splice(j, 0, ...missing.map((c) => ({ role: "tool" as const, tool_call_id: c.id, content: "Cancelled." })));
+      missing.forEach((c) => answered.add(c.id));
+    }
+    emit();
+  }
+}

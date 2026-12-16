@@ -1,0 +1,213 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { Settings } from "../lib/storage";
+import { formatPrice, startOAuth, suggestedModels, type ModelInfo } from "../lib/openrouter";
+
+interface Props {
+  settings: Settings;
+  focus: false | "openrouter" | "figpack";
+  models: ModelInfo[] | null;
+  modelsError: string | null;
+  onChange: (patch: Partial<Settings>) => void;
+  onClose: () => void;
+}
+
+type SortKey = "price" | "newest" | "name";
+
+export default function SettingsModal({ settings, focus, models, modelsError, onChange, onClose }: Props) {
+  const [keyDraft, setKeyDraft] = useState(settings.apiKey);
+  const [figpackDraft, setFigpackDraft] = useState(settings.figpackApiKey);
+  const [showFigpack, setShowFigpack] = useState(false);
+  const figpackRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    if (focus === "figpack") {
+      figpackRef.current?.scrollIntoView({ block: "nearest" });
+      figpackRef.current?.querySelector("input")?.focus();
+    }
+  }, [focus]);
+  const [showKey, setShowKey] = useState(false);
+  const [query, setQuery] = useState("");
+  const [view, setView] = useState<"suggested" | "all">("suggested");
+  const [sort, setSort] = useState<SortKey>("price");
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const suggested = useMemo(() => (models ? suggestedModels(models) : []), [models]);
+
+  const list = useMemo(() => {
+    if (!models) return [];
+    const q = query.trim().toLowerCase();
+    const base = view === "suggested" && !q ? suggested : models;
+    const filtered = q ? base.filter((m) => m.id.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)) : base;
+    return [...filtered].sort((a, b) =>
+      sort === "price"
+        ? a.promptPrice + a.completionPrice - (b.promptPrice + b.completionPrice)
+        : sort === "newest"
+          ? b.created - a.created
+          : a.name.localeCompare(b.name),
+    );
+  }, [models, suggested, query, view, sort]);
+
+  const saveKey = () => onChange({ apiKey: keyDraft.trim() });
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="modal" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+        <header className="modal-header">
+          <h2 id="settings-title">Settings</h2>
+          <button className="icon-btn" aria-label="Close" onClick={onClose}>
+            ×
+          </button>
+        </header>
+
+        <section className="settings-section">
+          <h3>OpenRouter API key</h3>
+          <p className="hint">
+            Usage is billed to your own OpenRouter account. The key is stored only in this browser and sent only to
+            openrouter.ai.
+          </p>
+          <div className="key-row">
+            <input
+              type={showKey ? "text" : "password"}
+              placeholder="sk-or-v1-…"
+              value={keyDraft}
+              onChange={(e) => setKeyDraft(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && saveKey()}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button className="btn" onClick={() => setShowKey(!showKey)}>
+              {showKey ? "Hide" : "Show"}
+            </button>
+            <button className="btn btn-primary" onClick={saveKey} disabled={keyDraft.trim() === settings.apiKey}>
+              Save
+            </button>
+          </div>
+          <div className="key-actions">
+            <button className="btn" onClick={() => startOAuth()}>
+              Connect with OpenRouter
+            </button>
+            <a href="https://openrouter.ai/settings/keys" target="_blank" rel="noreferrer">
+              Get a key ↗
+            </a>
+            {settings.apiKey && (
+              <button
+                className="link-btn danger"
+                onClick={() => {
+                  setKeyDraft("");
+                  onChange({ apiKey: "" });
+                }}
+              >
+                Remove key
+              </button>
+            )}
+            <span className={"key-status " + (settings.apiKey ? "ok" : "")}>{settings.apiKey ? "Key saved" : "No key"}</span>
+          </div>
+        </section>
+
+        <section className="settings-section" ref={figpackRef}>
+          <h3>figpack API key</h3>
+          <p className="hint">
+            Used by "Publish to figpack". Each publish becomes a new figure on figures.figpack.org. Figures expire
+            after 24 hours unless you pin or renew them in figpack-manage. The key is stored only in this browser and
+            sent only to figpack-api.figpack.org.
+          </p>
+          <div className="key-row">
+            <input
+              type={showFigpack ? "text" : "password"}
+              placeholder="figpack API key"
+              value={figpackDraft}
+              onChange={(e) => setFigpackDraft(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && onChange({ figpackApiKey: figpackDraft.trim() })}
+              autoComplete="off"
+              spellCheck={false}
+            />
+            <button className="btn" onClick={() => setShowFigpack(!showFigpack)}>
+              {showFigpack ? "Hide" : "Show"}
+            </button>
+            <button
+              className="btn btn-primary"
+              onClick={() => onChange({ figpackApiKey: figpackDraft.trim() })}
+              disabled={figpackDraft.trim() === settings.figpackApiKey}
+            >
+              Save
+            </button>
+          </div>
+          <div className="key-actions">
+            <a href="https://manage.figpack.org" target="_blank" rel="noreferrer">
+              figpack-manage ↗
+            </a>
+            {settings.figpackApiKey && (
+              <button
+                className="link-btn danger"
+                onClick={() => {
+                  setFigpackDraft("");
+                  onChange({ figpackApiKey: "" });
+                }}
+              >
+                Remove key
+              </button>
+            )}
+            <span className={"key-status " + (settings.figpackApiKey ? "ok" : "")}>
+              {settings.figpackApiKey ? "Key saved" : "No key"}
+            </span>
+          </div>
+        </section>
+
+        <section className="settings-section models-section">
+          <h3>Model</h3>
+          <p className="hint">Only models that support tool calling are listed. Prices are USD per 1M input / output tokens.</p>
+          <div className="model-controls">
+            <input type="search" placeholder="Search models…" value={query} onChange={(e) => setQuery(e.target.value)} />
+            <div className="segmented">
+              <button className={view === "suggested" ? "active" : ""} onClick={() => setView("suggested")}>
+                Suggested
+              </button>
+              <button className={view === "all" ? "active" : ""} onClick={() => setView("all")}>
+                All{models ? ` (${models.length})` : ""}
+              </button>
+            </div>
+            <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} aria-label="Sort models">
+              <option value="price">Cheapest</option>
+              <option value="newest">Newest</option>
+              <option value="name">Name</option>
+            </select>
+          </div>
+          <div className="model-list" role="listbox" aria-label="Models">
+            {modelsError && <div className="banner error">{modelsError}</div>}
+            {!models && !modelsError && <div className="hint">Loading models…</div>}
+            {list.map((m) => {
+              const family = suggested.find((s) => s.id === m.id)?.family;
+              return (
+                <button
+                  key={m.id}
+                  role="option"
+                  aria-selected={m.id === settings.model}
+                  className={"model-row" + (m.id === settings.model ? " selected" : "")}
+                  onClick={() => onChange({ model: m.id })}
+                >
+                  <span className="model-row-main">
+                    <span className="model-row-name">
+                      {m.name}
+                      {family && <span className="tag">{family}</span>}
+                    </span>
+                    <code className="model-row-id">{m.id}</code>
+                  </span>
+                  <span className="model-row-price">
+                    {formatPrice(m.promptPrice)} / {formatPrice(m.completionPrice)}
+                    <small>{m.contextLength ? `${Math.round(m.contextLength / 1000)}K ctx` : ""}</small>
+                  </span>
+                </button>
+              );
+            })}
+            {models && !list.length && <div className="hint">No models match.</div>}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+}

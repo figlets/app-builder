@@ -1,0 +1,211 @@
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import type { ChatMessage, ToolCall } from "../lib/agent";
+import type { Project } from "../lib/storage";
+import { formatPrice, type ModelInfo } from "../lib/openrouter";
+
+interface Props {
+  project: Project | null;
+  running: boolean;
+  canSend: boolean;
+  hasKey: boolean;
+  model: ModelInfo | null;
+  modelId: string;
+  onSend: (text: string) => void;
+  onStop: () => void;
+  onOpenSettings: () => void;
+}
+
+const SUGGESTIONS = [
+  "A todo list with filters and local storage",
+  "A pomodoro timer with a circular progress ring",
+  "A markdown note-taking app with live preview",
+  "A tip calculator that splits the bill",
+];
+
+export default function Chat(props: Props) {
+  const { project, running, canSend, hasKey, model, modelId } = props;
+  const [input, setInput] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const messages = project?.messages ?? [];
+
+  const results = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const m of messages) if (m.role === "tool") map.set(m.tool_call_id, m.content);
+    return map;
+  }, [messages]);
+
+  const totalCost = messages.reduce((sum, m) => sum + (m.role === "assistant" ? m._meta?.cost ?? 0 : 0), 0);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 200) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  const submit = (text = input) => {
+    const t = text.trim();
+    if (!t || running || !canSend) return;
+    props.onSend(t);
+    setInput("");
+    requestAnimationFrame(() => {
+      if (scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    });
+  };
+
+  return (
+    <section className="chat">
+      <header className="chat-header">
+        <div className="chat-title" title={project?.name}>
+          {project?.name ?? "…"}
+        </div>
+        <button className="model-chip" onClick={props.onOpenSettings} title="Change model">
+          <span className="model-name">{model?.name ?? (modelId || "Choose model")}</span>
+          {model && (
+            <span className="model-price">
+              {formatPrice(model.promptPrice)} / {formatPrice(model.completionPrice)}
+            </span>
+          )}
+        </button>
+      </header>
+
+      <div className="messages" ref={scrollRef}>
+        {messages.length === 0 && (
+          <div className="chat-empty">
+            <h2>What should we build?</h2>
+            <p>Describe an app. The agent writes the code, builds it in an in-browser sandbox, and shows it on the right.</p>
+            {!hasKey && (
+              <button className="btn btn-primary" onClick={props.onOpenSettings}>
+                Connect OpenRouter to start
+              </button>
+            )}
+            <div className="suggestions">
+              {SUGGESTIONS.map((s) => (
+                <button key={s} className="suggestion" onClick={() => setInput(s)}>
+                  {s}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+        {messages.map((m, i) => (
+          <MessageView key={i} message={m} results={results} live={running && i === messages.length - 1} />
+        ))}
+        {running && messages[messages.length - 1]?.role !== "assistant" && <div className="thinking">Working…</div>}
+      </div>
+
+      <footer className="composer">
+        <textarea
+          value={input}
+          placeholder={canSend ? "Describe what to build or change…" : "Starting sandbox…"}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          rows={3}
+        />
+        <div className="composer-bar">
+          <span className="cost" title="Total OpenRouter cost for this project's chat">
+            {totalCost > 0 ? `$${totalCost.toFixed(4)} spent` : ""}
+          </span>
+          {running ? (
+            <button className="btn" onClick={props.onStop}>
+              Stop
+            </button>
+          ) : (
+            <button className="btn btn-primary" onClick={() => submit()} disabled={!input.trim() || !canSend}>
+              Send
+            </button>
+          )}
+        </div>
+      </footer>
+    </section>
+  );
+}
+
+function MessageView({ message, results, live }: { message: ChatMessage; results: Map<string, string>; live: boolean }) {
+  if (message.role === "tool") return null;
+  if (message.role === "user") return <div className="msg user">{message.content}</div>;
+  const { content, tool_calls, _meta } = message;
+  return (
+    <div className="msg assistant">
+      {content && <div className="msg-text">{renderMarkdown(content)}</div>}
+      {tool_calls?.map((c) => <ToolRow key={c.id} call={c} result={results.get(c.id)} live={live} />)}
+      {live && !content && !tool_calls?.length && <div className="thinking">Thinking…</div>}
+      {_meta?.error && <div className="msg-error">{_meta.error}</div>}
+    </div>
+  );
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  list_files: "Listed files",
+  read_file: "Read",
+  write_file: "Wrote",
+  edit_file: "Edited",
+  delete_file: "Deleted",
+  run_command: "Ran",
+  get_dev_server_logs: "Checked dev server logs",
+};
+
+function ToolRow({ call, result, live }: { call: ToolCall; result?: string; live: boolean }) {
+  const [open, setOpen] = useState(false);
+  let detail = "";
+  try {
+    const args = JSON.parse(call.function.arguments || "{}");
+    detail = args.path ?? args.command ?? "";
+  } catch {
+    /* still streaming */
+  }
+  const failed = result != null && /^(Error|Refused)|exit code: (?!0\b)/.test(result);
+  const state = result == null ? (live ? "pending" : "cancelled") : failed ? "failed" : "done";
+  return (
+    <div className={`tool ${state}`}>
+      <button className="tool-head" onClick={() => setOpen(!open)} disabled={result == null}>
+        <span className="tool-icon">{state === "pending" ? "◌" : state === "failed" ? "!" : "✓"}</span>
+        <span className="tool-label">{TOOL_LABELS[call.function.name] ?? call.function.name}</span>
+        {detail && <code className="tool-detail">{detail}</code>}
+      </button>
+      {open && result != null && <pre className="tool-result">{result}</pre>}
+    </div>
+  );
+}
+
+/** Tiny markdown renderer: code fences, inline code, bold, bullet lists. */
+function renderMarkdown(text: string): ReactNode {
+  const parts = text.split(/```[\w-]*\n?/);
+  return parts.map((part, i) =>
+    i % 2 === 1 ? (
+      <pre key={i} className="md-code">
+        {part.replace(/\n$/, "")}
+      </pre>
+    ) : (
+      <Fragment key={i}>
+        {part
+          .split(/\n{2,}/)
+          .filter((p) => p.trim())
+          .map((para, j) => {
+            const lines = para.split("\n");
+            if (lines.every((l) => /^\s*([-*]|\d+\.)\s/.test(l))) {
+              return (
+                <ul key={j}>
+                  {lines.map((l, k) => (
+                    <li key={k}>{inline(l.replace(/^\s*([-*]|\d+\.)\s/, ""))}</li>
+                  ))}
+                </ul>
+              );
+            }
+            return <p key={j}>{inline(para)}</p>;
+          })}
+      </Fragment>
+    ),
+  );
+}
+
+function inline(text: string): ReactNode[] {
+  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((t, i) => {
+    if (t.startsWith("`") && t.endsWith("`") && t.length > 1) return <code key={i}>{t.slice(1, -1)}</code>;
+    if (t.startsWith("**") && t.endsWith("**") && t.length > 3) return <strong key={i}>{t.slice(2, -2)}</strong>;
+    return t;
+  });
+}
