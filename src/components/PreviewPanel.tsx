@@ -82,9 +82,18 @@ export default function PreviewPanel(props: Props) {
             </button>
           ))}
         </div>
-        <span className={`status status-${rt.status}`} title={rt.message}>
+        <span
+          className={`status status-${rt.status}`}
+          title={[rt.message, rt.activity && `Busy: ${rt.activity}`, rt.waiting > 0 && `${rt.waiting} more queued`].filter(Boolean).join(" · ")}
+        >
           <span className="dot" />
           {STATUS_TEXT[rt.status]}
+          {rt.activity && rt.status === "ready" && (
+            <span className="status-activity">
+              · {rt.activity.length > 28 ? rt.activity.slice(0, 27) + "…" : rt.activity}
+              {rt.waiting > 0 ? ` (+${rt.waiting})` : ""}
+            </span>
+          )}
         </span>
         <div className="preview-actions">
           <button className="icon-btn" title="Reload preview" onClick={() => setReloadKey((k) => k + 1)} disabled={!frameUrl}>

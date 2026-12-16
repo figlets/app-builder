@@ -16,9 +16,16 @@ export interface RuntimeState {
   building: boolean;
   previewNonce: number; // bump to force the preview iframe to reload
   logs: string; // everything, for the Terminal tab
+  activity: string | null; // the sandbox job running now (install, build, command…), if any
+  waiting: number; // jobs queued behind it
 }
 
-const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".cache"]);
+const IGNORED_DIRS = new Set(["node_modules", "dist", ".git", ".vite", ".cache", ".app-builder"]);
+// App Builder's own build output, kept apart from the project's dist/ (which agents build into).
+const PUBLISH_DIR = ".app-builder/publish";
+const BUILD_DIR = ".app-builder/build";
+const VITE_BIN = "node_modules/vite/bin/vite.js";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const BINARY_EXT = /\.(png|jpe?g|gif|webp|avif|ico|bmp|woff2?|ttf|otf|eot|mp3|mp4|webm|wav|ogg|zip|gz|tgz|pdf|wasm)$/i;
 const MAX_LOG = 200_000;
 const DEV_PORT = 5173;
@@ -73,6 +80,10 @@ class Runtime {
   private buildProc: WebContainerProcess | null = null;
   private gen = 0;
   private queue: Promise<void> = Promise.resolve();
+  // Sandbox work (installs, builds, shell commands, dev-server restarts) runs one job at a time.
+  private jobs: Promise<unknown> = Promise.resolve();
+  // Set while a publish build runs: file writes wait for it, so a build never sees half an edit.
+  private writeGate: Promise<void> | null = null;
   private installedDeps = "";
   private devLog = "";
   private listeners = new Set<() => void>();
@@ -86,6 +97,8 @@ class Runtime {
     building: false,
     previewNonce: 0,
     logs: "",
+    activity: null,
+    waiting: 0,
   };
 
   subscribe = (fn: () => void) => {
@@ -93,6 +106,43 @@ class Runtime {
     return () => this.listeners.delete(fn);
   };
   getState = () => this.state;
+
+  /**
+   * Run sandbox work one job at a time (two `npm install`s, or a build and a command, must
+   * not overlap). A job queued for a project that has since been switched away is refused.
+   */
+  private exclusive<T>(label: string, fn: () => Promise<T>): Promise<T> {
+    const wc = this.wc;
+    this.set({ waiting: this.state.waiting + 1 });
+    const job = this.jobs.then(async () => {
+      this.set({ waiting: Math.max(0, this.state.waiting - 1), activity: label });
+      try {
+        if (wc !== this.wc) throw new Error("The project was switched before this could run.");
+        return await fn();
+      } finally {
+        if (this.state.activity === label) this.set({ activity: null });
+      }
+    });
+    this.jobs = job.catch(() => {});
+    return job;
+  }
+
+  /** Hold file writes (writeFile/remove) until `fn` is done. */
+  private async holdingWrites<T>(fn: () => Promise<T>): Promise<T> {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    this.writeGate = gate;
+    try {
+      return await fn();
+    } finally {
+      if (this.writeGate === gate) this.writeGate = null;
+      release();
+    }
+  }
+
+  private async waitForWrites() {
+    while (this.writeGate) await this.writeGate;
+  }
 
   private set(patch: Partial<RuntimeState>) {
     this.state = { ...this.state, ...patch };
@@ -147,6 +197,10 @@ class Runtime {
       logs: "",
     });
     this.devLog = "";
+    // Jobs from the previous sandbox may never finish once it's torn down: start a fresh queue.
+    this.jobs = Promise.resolve();
+    this.writeGate = null;
+    this.set({ activity: null, waiting: 0 });
     if (this.wc) {
       this.wc.teardown();
       this.wc = null;
@@ -187,9 +241,12 @@ class Runtime {
 
     await wc.mount(toTree(files));
     if (gen !== this.gen) return;
-    await this.install(gen);
-    if (gen !== this.gen) return;
-    await this.startDev();
+    // One job, so the preview comes up before any commands queued meanwhile.
+    await this.exclusive("npm install", async () => {
+      await this.install(gen);
+      if (gen !== this.gen) return;
+      await this.startDevNow();
+    });
   }
 
   private async install(gen: number) {
@@ -204,20 +261,24 @@ class Runtime {
     this.installedDeps = depsKey(await wc.fs.readFile("package.json", "utf-8"));
   }
 
-  async startDev() {
+  startDev() {
+    return this.exclusive("restarting the dev server", () => this.startDevNow());
+  }
+
+  private async startDevNow() {
     const wc = this.container;
     // Stop the previous server and wait until it's gone, so the port is free again.
     const old = this.devProc;
     this.devProc = null;
     if (old) {
       old.kill();
-      await Promise.race([old.exit, new Promise((r) => setTimeout(r, 3000))]);
+      await Promise.race([old.exit, sleep(3000)]);
     }
     this.devLog = "";
     this.set({ status: "starting", message: "Starting dev server…", previewUrl: null });
     // Run Vite's own entry point as a single process: killing `npm run dev` would leave
     // its Vite child running (and holding the port). Fall back to the npm script.
-    const viteBin = "node_modules/vite/bin/vite.js";
+    const viteBin = VITE_BIN;
     const hasVite = await wc.fs.readFile(viteBin, "utf-8").then(() => true, () => false);
     const args = ["--port", String(DEV_PORT), "--strictPort"];
     this.log(hasVite ? `$ vite ${args.join(" ")}\n` : "$ npm run dev\n");
@@ -237,15 +298,17 @@ class Runtime {
   /** Re-run npm install + restart the dev server if package.json deps changed. */
   async syncDependencies() {
     if (!this.wc) return;
-    let pkg: string;
-    try {
-      pkg = await this.wc.fs.readFile("package.json", "utf-8");
-    } catch {
-      return;
-    }
-    if (depsKey(pkg) === this.installedDeps) return;
-    await this.install(this.gen);
-    await this.startDev();
+    await this.exclusive("npm install", async () => {
+      let pkg: string;
+      try {
+        pkg = await this.container.fs.readFile("package.json", "utf-8");
+      } catch {
+        return;
+      }
+      if (depsKey(pkg) === this.installedDeps) return;
+      await this.install(this.gen);
+      await this.startDevNow();
+    });
   }
 
   // ---- file helpers (used by the agent) ----
@@ -255,6 +318,7 @@ class Runtime {
   }
 
   async writeFile(path: string, content: string) {
+    await this.waitForWrites();
     const p = normalizePath(path);
     const dir = p.split("/").slice(0, -1).join("/");
     if (dir) await this.container.fs.mkdir(dir, { recursive: true });
@@ -262,6 +326,7 @@ class Runtime {
   }
 
   async remove(path: string) {
+    await this.waitForWrites();
     await this.container.fs.rm(normalizePath(path), { recursive: true, force: true });
   }
 
@@ -293,8 +358,21 @@ class Runtime {
     return files;
   }
 
-  /** Run a shell command to completion, returning combined output. */
+  /** Run a shell command to completion (after any sandbox job ahead of it), returning combined output. */
   async run(command: string, timeoutMs = 120_000): Promise<{ exitCode: number | null; output: string }> {
+    const queuedAt = Date.now();
+    const ahead = this.state.activity;
+    return this.exclusive(`$ ${command}`, async () => {
+      const waited = Date.now() - queuedAt;
+      const r = await this.runNow(command, timeoutMs);
+      if (ahead && waited > 1500) {
+        r.output = `[waited for the sandbox to finish: ${ahead}]\n` + r.output;
+      }
+      return r;
+    });
+  }
+
+  private async runNow(command: string, timeoutMs: number): Promise<{ exitCode: number | null; output: string }> {
     const wc = this.container;
     this.log(`$ ${command}\n`);
     const proc = await wc.spawn("jsh", ["-c", command], { env: { CI: "1", FORCE_COLOR: "0" } });
@@ -335,49 +413,64 @@ class Runtime {
   }
 
   /**
-   * Production build served from `base` (e.g. "./" for any sub-path), returning every
-   * file in dist/ as raw bytes.
+   * Build for publishing: a snapshot of the source plus a production build served from `base`
+   * (e.g. "./" for any sub-path), as raw bytes. Runs as a sandbox job, into App Builder's own
+   * folder (not dist/), with file writes held so the snapshot and the build match.
    */
-  async buildDist(base = "/"): Promise<Record<string, Uint8Array>> {
+  async buildForPublish(
+    base = "./",
+    onStart?: () => void,
+  ): Promise<{ files: Record<string, Uint8Array>; source: FileMap }> {
     if (!/^(\.\/|\/[\w\-/]*)$/.test(base)) throw new Error(`Invalid base path: ${base}`);
-    await this.remove("dist").catch(() => {});
-    const { exitCode, output } = await this.run(`npx vite build --base=${base}`, 300_000);
-    if (exitCode !== 0) {
-      throw new Error(`Build failed (exit ${exitCode ?? "timeout"}). ${output.trim().split("\n").slice(-3).join(" ")}`);
-    }
-    const fs = this.container.fs;
-    const out: Record<string, Uint8Array> = {};
-    const walk = async (dir: string, rel: string) => {
-      for (const e of await fs.readdir(dir, { withFileTypes: true })) {
-        const abs = `${dir}/${e.name}`;
-        const r = rel ? `${rel}/${e.name}` : e.name;
-        if (e.isDirectory()) await walk(abs, r);
-        else out[r] = await fs.readFile(abs);
-      }
-    };
-    await walk("dist", "");
-    if (!out["index.html"]) throw new Error("Build produced no dist/index.html");
-    return out;
+    return this.exclusive("building for publish", () =>
+      this.holdingWrites(async () => {
+        onStart?.();
+        const source = await this.snapshot();
+        const { exitCode, output } = await this.runNow(
+          `npx vite build --base=${base} --outDir ${PUBLISH_DIR} --emptyOutDir`,
+          300_000,
+        );
+        if (exitCode !== 0) {
+          throw new Error(`Build failed (exit ${exitCode ?? "timeout"}). ${output.trim().split("\n").slice(-3).join(" ")}`);
+        }
+        const fs = this.container.fs;
+        const files: Record<string, Uint8Array> = {};
+        const walk = async (dir: string, rel: string) => {
+          for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+            const abs = `${dir}/${e.name}`;
+            const r = rel ? `${rel}/${e.name}` : e.name;
+            if (e.isDirectory()) await walk(abs, r);
+            else files[r] = await fs.readFile(abs);
+          }
+        };
+        await walk(PUBLISH_DIR, "");
+        if (!files["index.html"]) throw new Error("The build produced no index.html");
+        return { files, source };
+      }),
+    );
   }
 
-  /** Production build, then serve dist/ with `vite preview` on its own port. */
+  /** Production build into App Builder's own folder, then serve it with `vite preview` on its own port. */
   async build(): Promise<boolean> {
     this.set({ building: true, buildUrl: null });
     try {
-      this.buildProc?.kill();
-      const { exitCode } = await this.run("npm run build", 300_000);
-      if (exitCode !== 0) return false;
-      const proc = await this.container.spawn("npm", [
-        "run",
-        "preview",
-        "--",
-        "--port",
-        String(BUILD_PORT),
-        "--strictPort",
-      ]);
-      this.buildProc = proc;
-      this.pipe(proc);
-      return true;
+      return await this.exclusive("building", async () => {
+        const old = this.buildProc;
+        this.buildProc = null;
+        if (old) {
+          old.kill();
+          await Promise.race([old.exit, sleep(3000)]);
+        }
+        const { exitCode } = await this.runNow(`npx vite build --outDir ${BUILD_DIR} --emptyOutDir`, 300_000);
+        if (exitCode !== 0) return false;
+        const wc = this.container;
+        const args = ["preview", "--outDir", BUILD_DIR, "--port", String(BUILD_PORT), "--strictPort"];
+        const hasVite = await wc.fs.readFile(VITE_BIN, "utf-8").then(() => true, () => false);
+        const proc = hasVite ? await wc.spawn("node", [VITE_BIN, ...args]) : await wc.spawn("npx", ["vite", ...args]);
+        this.buildProc = proc;
+        this.pipe(proc);
+        return true;
+      });
     } finally {
       this.set({ building: false });
     }

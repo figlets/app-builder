@@ -361,11 +361,12 @@ export default function App() {
       return "No figpack API key is set. The user needs to add one in Settings.";
     }
     setPublishError(null);
-    setPublishStatus("Building…");
+    // Waits for any sandbox job ahead of it (an install, an agent's command or build) first.
+    setPublishStatus(runtime.getState().activity ? "Waiting for the sandbox…" : "Building…");
     try {
-      // Relative base: figures live at .../figures/default/<id>/index.html
-      const source = await runtime.snapshot(); // embedded so the figure can be imported back later
-      const files = await runtime.buildDist("./");
+      // Relative base: figures live at .../figures/default/<id>/index.html. The source snapshot
+      // (embedded so the figure can be imported back later) is taken with the build, edits held.
+      const { files, source } = await runtime.buildForPublish("./", () => setPublishStatus("Building…"));
       const pub = await publishToFigpack({
         apiKey: settings.figpackApiKey,
         files,
