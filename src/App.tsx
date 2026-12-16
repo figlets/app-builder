@@ -305,8 +305,10 @@ export default function App() {
         vision: models?.find((m) => m.id === settings.model)?.vision,
       });
       await persist({ messages: final });
+      // Restarts the dev server only if package.json's dependencies changed. No forced reload:
+      // hot reload picks up edits, package installs reload the preview themselves, and reloading
+      // after every turn would throw away the app's state (what the user and agent were looking at).
       await runtime.syncDependencies().catch(() => {});
-      runtime.reloadPreview();
       scheduleSnapshot();
     } finally {
       agentRunning.current = false;
