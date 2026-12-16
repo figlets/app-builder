@@ -29,14 +29,24 @@ const MAX_TOOL_OUTPUT = 12_000;
 // which npm inside the WebContainer can fetch (GitHub Pages rejects npm's CORS preflight).
 const FIGLETS_SITE = "https://figlets.github.io/lib1";
 const FIGLETS_FALLBACK = "https://cdn.jsdelivr.net/gh/figlets/lib1@v0.1.1/releases/figlets-lib1-0.1.1.tgz";
+// Re-read at most once a minute, so a release made while the tab is open reaches the agent.
+const FIGLETS_REFRESH_MS = 60_000;
 let figletsInstallUrl: Promise<string> | null = null;
+let figletsFetchedAt = 0;
+let figletsLastGood = FIGLETS_FALLBACK;
 function getFigletsInstallUrl(): Promise<string> {
-  figletsInstallUrl ??= Promise.race([
-    fetch(`${FIGLETS_SITE}/versions.json`, { cache: "no-store" })
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((v: { install?: string }) => v.install || Promise.reject()),
-    new Promise<string>((_, reject) => setTimeout(reject, 4000)),
-  ]).catch(() => FIGLETS_FALLBACK);
+  if (!figletsInstallUrl || Date.now() - figletsFetchedAt > FIGLETS_REFRESH_MS) {
+    figletsFetchedAt = Date.now();
+    figletsInstallUrl = Promise.race([
+      fetch(`${FIGLETS_SITE}/versions.json`, { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .then((v: { install?: string }) => v.install || Promise.reject()),
+      new Promise<string>((_, reject) => setTimeout(reject, 4000)),
+    ]).then(
+      (url) => (figletsLastGood = url),
+      () => figletsLastGood,
+    );
+  }
   return figletsInstallUrl;
 }
 
@@ -49,6 +59,8 @@ Scientific visualization library (figlets):
   atlas and probes, sound), use the figlets library, @figlets/lib1. Don't use it for unrelated apps.
 - Install it with run_command: npm install ${installUrl}
   (it's not on npm; use exactly this URL. react, three and @react-three/fiber come with it as peer dependencies).
+  This is the current release. If the app already depends on an older @figlets/lib1 URL (check package.json), and
+  especially when asked to update figlets, run the same npm install command with this URL to upgrade.
 - Add its Vite plugin in vite.config.ts: import figlets from "@figlets/lib1/vite"; then plugins: [react(), figlets()].
 - Before writing code with it, read node_modules/@figlets/lib1/docs/recipes.md (how to build an app, in order) and
   node_modules/@figlets/lib1/docs/catalog.md (every widget and utility with props) with read_file. Complete example
